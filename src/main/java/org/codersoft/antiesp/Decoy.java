@@ -7,8 +7,6 @@ import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.ComponentSerialization;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
-import net.minecraft.network.protocol.game.ClientboundAnimatePacket;
-import net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoRemovePacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
@@ -18,8 +16,6 @@ import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
-import net.minecraft.world.entity.EntityType;
-import net.minecraft.world.entity.PositionMoveRotation;
 import net.minecraft.world.phys.Vec3;
 import org.codersoft.antiesp.mixin.AvatarDataAccessors;
 import org.codersoft.antiesp.mixin.EntityDataAccessors;
@@ -129,7 +125,7 @@ public final class Decoy {
 		// 2. Spawn as EntityType.PLAYER -> client creates RemotePlayer from the profile.
 		viewer.connection.send(new ClientboundAddEntityPacket(
 				this.entityId, this.uuid, pos.x, pos.y, pos.z,
-				pitch, yaw, EntityType.PLAYER, 0, Vec3.ZERO, yaw
+				pitch, yaw, Compat.playerType(), 0, Vec3.ZERO, yaw
 		));
 
 		// 3. Metadata: invisible (hidden to normal clients), full health, random skin
@@ -177,11 +173,7 @@ public final class Decoy {
 		float yaw = computeYaw(viewer, pos);
 		float pitch = computePitch(viewer, pos);
 
-		viewer.connection.send(new ClientboundEntityPositionSyncPacket(
-				this.entityId,
-				new PositionMoveRotation(pos, delta, yaw, pitch),
-				false
-		));
+		Compat.sendPositionSync(viewer, this.entityId, pos, delta, yaw, pitch);
 		viewer.connection.send(new ClientboundRotateHeadPacket(this.dummy, Mth.packDegrees(yaw)));
 		this.lastPos = pos;
 
@@ -195,8 +187,7 @@ public final class Decoy {
 
 		if (this.tickCounter >= this.nextActionTick) {
 			this.nextActionTick = this.tickCounter + 40 + random.nextInt(200);
-			viewer.connection.send(new ClientboundAnimatePacket(this.dummy,
-					random.nextInt(4) == 0 ? ClientboundAnimatePacket.SWING_OFF_HAND : ClientboundAnimatePacket.SWING_MAIN_HAND));
+			Compat.sendSwing(viewer, this.dummy, random.nextInt(4) == 0);
 		}
 	}
 
@@ -222,7 +213,7 @@ public final class Decoy {
 		double dy = viewer.getEyeY() - (pos.y + 1.62);
 		double horizontal = Math.sqrt(dx * dx + dz * dz);
 		float lookPitch = (float) Math.toDegrees(Math.atan2(-dy, Math.max(0.001, horizontal)));
-		return Mth.clamp(lookPitch + this.basePitch, -60.0F, 60.0F);
+		return Math.max(-60.0F, Math.min(60.0F, lookPitch + this.basePitch));
 	}
 
 	public void remove(ServerPlayer viewer) {

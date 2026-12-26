@@ -1,8 +1,6 @@
 package org.codersoft.antiesp;
 
 import com.mojang.brigadier.CommandDispatcher;
-import com.mojang.brigadier.arguments.DoubleArgumentType;
-import com.mojang.brigadier.arguments.IntegerArgumentType;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
@@ -26,14 +24,14 @@ public final class AntiEspCommands {
 					return 1;
 				}))
 				.then(Commands.literal("toggle")
-						.requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+						.requires(Compat.gamemasterRequirement())
 						.then(Commands.literal("on").executes(ctx -> setEnabled(ctx.getSource(), true)))
 						.then(Commands.literal("off").executes(ctx -> setEnabled(ctx.getSource(), false))))
 				.then(Commands.literal("count")
-						.requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
-						.then(Commands.argument("n", IntegerArgumentType.integer(0, 128)).executes(ctx -> {
+						.requires(Compat.gamemasterRequirement())
+						.then(Commands.argument("n", Compat.integerArgument(0, 128)).executes(ctx -> {
 							AntiEspConfig c = AntiEsp.config();
-							c.decoysPerPlayer = IntegerArgumentType.getInteger(ctx, "n");
+							c.decoysPerPlayer = Compat.getInteger(ctx, "n");
 							c.sanitize();
 							c.save();
 							DecoyManager.respawnAll(ctx.getSource().getServer());
@@ -41,10 +39,10 @@ public final class AntiEspCommands {
 							return 1;
 						})))
 				.then(Commands.literal("radius")
-						.requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
-						.then(Commands.argument("blocks", DoubleArgumentType.doubleArg(1.0, 64.0)).executes(ctx -> {
+						.requires(Compat.gamemasterRequirement())
+						.then(Commands.argument("blocks", Compat.doubleArgument(1.0, 64.0)).executes(ctx -> {
 							AntiEspConfig c = AntiEsp.config();
-							c.radius = DoubleArgumentType.getDouble(ctx, "blocks");
+							c.radius = Compat.getDouble(ctx, "blocks");
 							c.sanitize();
 							c.save();
 							DecoyManager.respawnAll(ctx.getSource().getServer());
@@ -52,22 +50,22 @@ public final class AntiEspCommands {
 							return 1;
 						})))
 				.then(Commands.literal("invisible")
-						.requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+						.requires(Compat.gamemasterRequirement())
 						.then(Commands.literal("on").executes(ctx -> setInvisible(ctx.getSource(), true)))
 						.then(Commands.literal("off").executes(ctx -> setInvisible(ctx.getSource(), false))))
 				.then(Commands.literal("listed")
-						.requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+						.requires(Compat.gamemasterRequirement())
 						.then(Commands.literal("on").executes(ctx -> setListed(ctx.getSource(), true)))
 						.then(Commands.literal("off").executes(ctx -> setListed(ctx.getSource(), false))))
 				.then(Commands.literal("respawn")
-						.requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+						.requires(Compat.gamemasterRequirement())
 						.executes(ctx -> {
 							DecoyManager.respawnAll(ctx.getSource().getServer());
 							ctx.getSource().sendSuccess(() -> Component.literal("[AntiESP] respawning decoys"), false);
 							return 1;
 						}))
 				.then(Commands.literal("clear")
-						.requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+						.requires(Compat.gamemasterRequirement())
 						.executes(ctx -> {
 							MinecraftServer server = ctx.getSource().getServer();
 							int removed = DecoyManager.clearAll(server);

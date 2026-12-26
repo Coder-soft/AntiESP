@@ -1,7 +1,7 @@
 {
   "required": true,
   "package": "org.codersoft.antiesp.mixin",
-  "compatibilityLevel": "JAVA_21",
+  "compatibilityLevel": "${java_compatibility}",
   "mixins": [
     "EntityDataAccessors",
     "LivingEntityDataAccessors",

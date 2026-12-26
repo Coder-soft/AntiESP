@@ -3,7 +3,6 @@ package org.codersoft.antiesp;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
 import net.minecraft.network.syncher.SynchedEntityData;
@@ -15,7 +14,7 @@ import net.minecraft.network.syncher.SynchedEntityData;
  */
 public final class DummyEntity extends Entity {
 	public DummyEntity(ServerLevel level, int id) {
-		super(EntityType.PLAYER, level);
+		super(Compat.playerType(), level);
 		this.setId(id);
 	}
 
