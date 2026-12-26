@@ -1,0 +1,16 @@
+{
+  "required": true,
+  "package": "org.codersoft.antiesp.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "EntityDataAccessors",
+    "LivingEntityDataAccessors",
+    "AvatarDataAccessors"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "overwrites": {
+    "requireAnnotations": true
+  }
+}

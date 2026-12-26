@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "antiesp",
+  "version": "${version}",
+  "name": "AntiESP",
+  "description": "Spawns invisible decoy player NPCs around players to poison client-side ESP mods.",
+  "authors": [
+    "CoderSoft"
+  ],
+  "contact": {
+    "homepage": "https://github.com/Coder-soft/AntiESP"
+  },
+  "license": "MIT",
+  "icon": "assets/antiesp/icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "org.codersoft.antiesp.AntiEsp"
+    ]
+  },
+  "mixins": [
+    "antiesp.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
