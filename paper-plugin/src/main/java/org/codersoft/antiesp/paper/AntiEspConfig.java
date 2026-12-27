@@ -2,6 +2,9 @@ package org.codersoft.antiesp.paper;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.level.block.Block;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -9,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.logging.Level;
 
 public final class AntiEspConfig {
@@ -56,6 +60,29 @@ public final class AntiEspConfig {
 			"minecraft:brewing_stand", "minecraft:ender_chest", "minecraft:shulker_box",
 			"minecraft:trapped_chest"
 	);
+	private static final List<String> DEFAULT_HIDDEN_STORAGE_TYPES = List.of(
+			"minecraft:chest", "minecraft:trapped_chest",
+			"minecraft:copper_chest", "minecraft:exposed_copper_chest",
+			"minecraft:weathered_copper_chest", "minecraft:oxidized_copper_chest",
+			"minecraft:waxed_copper_chest", "minecraft:waxed_exposed_copper_chest",
+			"minecraft:waxed_weathered_copper_chest", "minecraft:waxed_oxidized_copper_chest",
+			"minecraft:barrel", "minecraft:furnace", "minecraft:blast_furnace", "minecraft:smoker",
+			"minecraft:hopper", "minecraft:dispenser", "minecraft:dropper",
+			"minecraft:brewing_stand", "minecraft:ender_chest",
+			"minecraft:chiseled_bookshelf", "minecraft:crafter", "minecraft:decorated_pot",
+			"minecraft:shulker_box", "minecraft:white_shulker_box", "minecraft:orange_shulker_box",
+			"minecraft:magenta_shulker_box", "minecraft:light_blue_shulker_box",
+			"minecraft:yellow_shulker_box", "minecraft:lime_shulker_box", "minecraft:pink_shulker_box",
+			"minecraft:gray_shulker_box", "minecraft:light_gray_shulker_box",
+			"minecraft:cyan_shulker_box", "minecraft:purple_shulker_box", "minecraft:blue_shulker_box",
+			"minecraft:brown_shulker_box", "minecraft:green_shulker_box", "minecraft:red_shulker_box",
+			"minecraft:black_shulker_box",
+			"minecraft:acacia_shelf", "minecraft:bamboo_shelf", "minecraft:birch_shelf",
+			"minecraft:cherry_shelf", "minecraft:crimson_shelf", "minecraft:dark_oak_shelf",
+			"minecraft:jungle_shelf", "minecraft:mangrove_shelf", "minecraft:oak_shelf",
+			"minecraft:pale_oak_shelf", "minecraft:poplar_shelf", "minecraft:spruce_shelf",
+			"minecraft:warped_shelf"
+	);
 	private static final List<String> DEFAULT_STORAGE_LOOT = List.of(
 			"minecraft:diamond", "minecraft:iron_ingot", "minecraft:gold_ingot", "minecraft:emerald",
 			"minecraft:redstone", "minecraft:lapis_lazuli", "minecraft:coal", "minecraft:copper_ingot",
@@ -64,7 +91,7 @@ public final class AntiEspConfig {
 	);
 
 	// Global
-	public boolean enabled = true;
+	public volatile boolean enabled = true;
 
 	// Player decoys
 	public boolean playersEnabled = true;
@@ -195,6 +222,15 @@ public final class AntiEspConfig {
 	public int fakeStorageBatchPerTick = 4;
 	public int fakeStorageResendTicks = 100;
 	public int fakeStorageLifetimeSeconds = 0;
+
+	// Real block masking (anti-Xray / anti-BlockESP / anti-StorageESP)
+	public volatile boolean hideRealOres = true;
+	public List<String> hiddenOreTypes = new ArrayList<>(DEFAULT_BLOCK_TYPES);
+	public String oreMaskFiller = "auto";
+	public volatile boolean hideRealStorage = true;
+	public List<String> hiddenStorageTypes = new ArrayList<>(DEFAULT_HIDDEN_STORAGE_TYPES);
+	public String storageMaskFiller = "auto";
+	public volatile boolean storageMaskBlockStates = true;
 
 	public AntiEspConfig() {
 	}
@@ -350,6 +386,42 @@ public final class AntiEspConfig {
 		fakeStorageBatchPerTick = clampInt(fakeStorageBatchPerTick, 1, 128);
 		fakeStorageResendTicks = clampInt(fakeStorageResendTicks, 0, 20000);
 		fakeStorageLifetimeSeconds = clampInt(fakeStorageLifetimeSeconds, 0, 86400);
+
+		// Real block masking
+		hiddenOreTypes = normalizeList(hiddenOreTypes, DEFAULT_BLOCK_TYPES, false, false);
+		oreMaskFiller = validateFiller(normalizeFiller(oreMaskFiller));
+		hiddenStorageTypes = normalizeList(hiddenStorageTypes, DEFAULT_HIDDEN_STORAGE_TYPES, false, false);
+		storageMaskFiller = validateFiller(normalizeFiller(storageMaskFiller));
+	}
+
+	private static String normalizeFiller(String raw) {
+		if (raw == null) {
+			return "auto";
+		}
+		String value = raw.trim().toLowerCase(Locale.ROOT);
+		if (value.isEmpty() || value.equals("auto")) {
+			return "auto";
+		}
+		return value;
+	}
+
+	private static String validateFiller(String value) {
+		if ("auto".equals(value)) {
+			return "auto";
+		}
+		try {
+			Identifier id = Identifier.tryParse(value.contains(":") ? value : "minecraft:" + value);
+			if (id == null) {
+				return "auto";
+			}
+			Block block = BuiltInRegistries.BLOCK.getOptional(id).orElse(null);
+			if (block == null || block.defaultBlockState().isAir()) {
+				return "auto";
+			}
+			return value;
+		} catch (Throwable t) {
+			return "auto";
+		}
 	}
 
 	private static int clampInt(int value, int min, int max) {

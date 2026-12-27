@@ -88,6 +88,7 @@ public final class DecoyManager {
 		if (level == null) {
 			return;
 		}
+		PacketMaskHandler.ensureAttached(player);
 
 		ViewerState state = STATES.get(player.getUUID());
 		if (state == null) {

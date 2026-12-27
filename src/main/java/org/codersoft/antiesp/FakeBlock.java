@@ -49,11 +49,14 @@ public final class FakeBlock {
 	}
 
 	private void sendState(ServerPlayer viewer) {
-		viewer.connection.send(new ClientboundBlockUpdatePacket(this.pos, this.fakeState));
+		ClientboundBlockUpdatePacket statePacket = new ClientboundBlockUpdatePacket(this.pos, this.fakeState);
+		DecoyPackets.mark(statePacket);
+		viewer.connection.send(statePacket);
 		if (this.blockEntityType != null && this.blockEntityTag != null) {
 			ClientboundBlockEntityDataPacket packet = DecoyUtil.blockEntityDataPacket(
 					this.pos, this.blockEntityType, this.blockEntityTag);
 			if (packet != null) {
+				DecoyPackets.mark(packet);
 				viewer.connection.send(packet);
 			}
 		}

@@ -12,24 +12,38 @@ public class AntiEsp implements ModInitializer {
 	public static final String MOD_ID = "antiesp";
 	public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
-	private static AntiEspConfig config = new AntiEspConfig();
+	private static volatile AntiEspConfig config = new AntiEspConfig();
 
 	public static AntiEspConfig config() {
 		return config;
 	}
 
 	public static void reloadConfig() {
-		config = AntiEspConfig.load();
+		AntiEspConfig loaded = AntiEspConfig.load();
+		if (loaded.validateMaskFillers()) {
+			loaded.save();
+		}
+		config = loaded;
+		BlockMasker.reload(loaded);
 	}
 
 	@Override
 	public void onInitialize() {
 		config = AntiEspConfig.load();
+		BlockMasker.reload(config);
 
 		CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> AntiEspCommands.register(dispatcher));
 		ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> DecoyManager.onDisconnect(handler.player));
 		ServerTickEvents.END_SERVER_TICK.register(DecoyManager::tick);
+		ServerLifecycleEvents.SERVER_STARTING.register(server -> {
+			AntiEspConfig current = config;
+			if (current.validateMaskFillers()) {
+				current.save();
+			}
+			BlockMasker.reload(current);
+		});
 		ServerLifecycleEvents.SERVER_STOPPING.register(DecoyManager::onServerStopping);
+		ServerLifecycleEvents.SERVER_STOPPING.register(server -> DecoyPackets.clear());
 
 		LOGGER.info("AntiESP initialized: enabled={}, players={} ({}), mobs={} ({}), items={} ({}), blocks={} ({}), storage={} ({}), radius={}",
 				config.enabled,

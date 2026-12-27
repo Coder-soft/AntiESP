@@ -4,8 +4,9 @@
 
 AntiESP is a server-side (common) Fabric mod for **Minecraft 1.21.11 and every
 stable 26.x release (26.1 through 26.4.1)**, plus a matching Paper/Leaf 1.21.11
-plugin. It floods client-side ESP mods with fake, invisible decoys for players,
-mobs, dropped items, buried ores/blocks and storage block entities.
+plugin. It hides real ores and real storage from Xray/BlockESP/StorageESP and
+floods client-side ESP mods with fake, invisible decoys for players, mobs,
+dropped items, buried ores/blocks and storage block entities.
 
 Normal clients cannot see the decoys:
 
@@ -69,6 +70,30 @@ plus a `ClientboundBlockEntityDataPacket` containing minimal NBT (`id`, `x`, `y`
 `z`, and optional randomized `Items`). Meteor StorageESP and similar block-entity
 scanners pick up these chests, barrels, furnaces, shulkers and other containers.
 The real world block is restored when the decoy ends.
+
+### Real ore / storage masking (anti-Xray / anti-BlockESP / anti-StorageESP)
+
+Decoys alone cannot stop Xray or BlockESP from finding real blocks, so AntiESP
+also filters the packets sent to each player:
+
+- Real ores from `hiddenOreTypes` are replaced in outbound chunk packets,
+  single block updates and multi-block updates with `oreMaskFiller` (`auto` uses
+  deepslate for `deepslate_*` ores, netherrack for nether ores/ancient debris,
+  and stone otherwise).
+- Real storage blocks from `hiddenStorageTypes` are replaced in block-state
+  packets with `storageMaskFiller` (`auto` uses netherrack in the Nether,
+  end_stone in the End, deepslate below y=0 and stone otherwise). Their block
+  entity data is also removed from chunk packets and block-entity update packets
+  are suppressed.
+- Fake ore/storage decoy packets are identity-marked and pass through unchanged,
+  so ESP mods still see the decoys while real blocks are gone.
+
+The server world is untouched: containers and ores still exist and work on the
+server. With the default `storageMaskBlockStates=true`, real containers are
+visually replaced on the client too; set it to `false` if players must see and
+interact with real containers normally, accepting that StorageESP/BlockESP will
+still see the container block itself (its block-entity data and contents remain
+filtered).
 
 ## Compatibility across 26.x
 
@@ -244,6 +269,18 @@ values are clamped and the sanitized file is written back.
 | `fakeStorageResendTicks` | `100` | Block-update/block-entity refresh interval. |
 | `fakeStorageLifetimeSeconds` | `0` | Average churn lifetime (`0` = never expire). |
 
+### Real ore / storage masking
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `hideRealOres` | `true` | Hide real ores from client packets (anti-Xray/BlockESP). |
+| `hiddenOreTypes` | 19 ore IDs | Real blocks to mask from chunk/block updates. |
+| `oreMaskFiller` | `"auto"` | Replacement block ID, or `"auto"` for stone/deepslate/netherrack based on the ore. |
+| `hideRealStorage` | `true` | Hide real storage blocks and block entities from client packets. |
+| `hiddenStorageTypes` | 52 block IDs | Real container/storage blocks to mask (chests, copper chests, shulkers, barrels, furnaces, hoppers, brewing stands, crafters, shelves, pots, etc.). |
+| `storageMaskFiller` | `"auto"` | Replacement block ID, or `"auto"` for dimension/height-based filler. |
+| `storageMaskBlockStates` | `true` | Also replace hidden storage block states; `false` only filters block-entity data/updates and leaves containers visible. |
+
 ## Commands
 
 `/antiesp status` shows the active configuration, feature flags, total active
@@ -358,7 +395,14 @@ The repository was runtime-verified with:
   exact `active=112` status (`48/16/12/24/12`);
 - protocol packet capture confirming player/mob/item spawns, block updates,
   block-entity data with loot NBT on full-schema versions, and block restoration
-  on clear/disconnect.
+  on clear/disconnect;
+- protocol-level ore/storage masking probes on Fabric 1.21.11 and Paper/Leaf
+  1.21.11 confirming real ores/storage are replaced in initial chunks, live
+  block updates and multi-block updates, real block-entity data is filtered or
+  suppressed, and marked decoy packets still arrive with their original states
+  and loot NBT;
+- current 128-key config sanitization/reload tests and 49-command matrix reruns
+  on Fabric 1.21.11 and Paper/Leaf 1.21.11 after the masking changes.
 
 Note: `playtestmc` captures summarized packet payloads for `26.2`+, so spawn
 entity types and storage NBT are decoded and asserted on `1.21.11`/`26.1` and

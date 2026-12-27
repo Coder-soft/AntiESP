@@ -6,7 +6,11 @@
     "EntityDataAccessors",
     "LivingEntityDataAccessors",
     "AvatarDataAccessors",
-    "ItemEntityDataAccessors"
+    "ItemEntityDataAccessors",
+    "LevelChunkPacketDataAccessor",
+    "BlockEntityInfoAccessor",
+    "SectionBlocksUpdatePacketAccessor",
+    "ServerCommonPacketListenerMixin"
   ],
   "injectors": {
     "defaultRequire": 1

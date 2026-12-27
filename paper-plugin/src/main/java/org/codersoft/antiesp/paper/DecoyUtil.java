@@ -169,7 +169,15 @@ final class DecoyUtil {
 			type = blockEntityTypeById(shulkerId);
 		}
 		if (type == null || !type.isValid(state)) {
-			return null;
+			type = null;
+			if (BLOCK_ENTITY_REGISTRY instanceof Iterable<?> iterable) {
+				for (Object candidate : iterable) {
+					if (candidate instanceof BlockEntityType<?> beType && beType.isValid(state)) {
+						type = beType;
+						break;
+					}
+				}
+			}
 		}
 		return type;
 	}

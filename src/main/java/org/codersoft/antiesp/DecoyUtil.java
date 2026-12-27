@@ -107,7 +107,13 @@ final class DecoyUtil {
 			type = BuiltInRegistries.BLOCK_ENTITY_TYPE.getOptional(shulkerId).orElse(null);
 		}
 		if (type == null || !type.isValid(state)) {
-			return null;
+			type = null;
+			for (BlockEntityType<?> candidate : BuiltInRegistries.BLOCK_ENTITY_TYPE) {
+				if (candidate != null && candidate.isValid(state)) {
+					type = candidate;
+					break;
+				}
+			}
 		}
 		return type;
 	}

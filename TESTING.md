@@ -92,20 +92,24 @@ checks and server-log checks. Full payload checks (spawn types and storage
   gamerule names; the spawn radius gamerule is `respawn_radius`). The player
   then spawns at `(-8.5, 66.0, 28.5)` on solid ground with enclosed blocks for
   buried item decoys.
-- Default config is generated and verified (`121` keys), then reloaded with the
-  same reduced `8/4/2/3/2` config before the client joins.
+- Default config is generated and verified (`128` keys, including the 7 masking
+  fields), then reloaded with the same reduced `8/4/2/3/2` config before the
+  client joins. The isolated rerun used port `25570` with `difficulty=peaceful`
+  and hostile mob spawning disabled so accumulated test-world zombies cannot
+  kill the client mid-suite.
 - Real 1.21.11 Fabric client (`playtestmc --no-render`) runs the same 49-command
   suite with packet capture.
 
 ### Results
 
-`ok=true`, `client_outcome=ready`, `process_ms=135778`:
+`ok=true`, `client_outcome=ready`, `process_ms=238810` (isolated rerun after
+the masking changes):
 
 - Chat: **49/49 exact match**.
-- `default_config_match=true`, `reload_before_client=true`,
-  `config_match=true`.
-- Packets: total `68335`, `spawn_entity=575`, `player_info=242`,
-  `block_change=319`, `tile_entity_data=70`, `entity_destroy=500`.
+- `default_config_match=true`, `default_config_keys=128`,
+  `reload_before_client=true`, `config_match=true`.
+- Packets: total `87140`, `spawn_entity=650`, `player_info=242`,
+  `block_change=349`, `tile_entity_data=78`, `entity_destroy=553`.
 - Storage payload: `be_items=true`, `be_id=true` (randomized `Items` NBT and
   `minecraft:*` block-entity IDs observed).
 - Server log: no AntiESP exceptions or fatal lines.
@@ -169,7 +173,7 @@ client join). Both targets passed every step:
    `fakeMobsPerPlayer=5`, `fakeItemsPerPlayer=0`, `fakeBlocksEnabled=false`,
    `mobResendTicks=40`, `decoyLifetimeSeconds=7`), unspecified keys remain at
    defaults (`decoysPerPlayer=48`, `fakeBlocksPerPlayer=24`,
-   `fakeStoragePerPlayer=12`, `fakeMobsEnabled=true`), config has `121` keys.
+   `fakeStoragePerPlayer=12`, `fakeMobsEnabled=true`), config has `128` keys.
 6. **No fatal lines** (`NoSuchFieldError`, `NoClassDefFoundError`, `FATAL`, etc.).
 
 Result: `fabric-1.21.11` PASS, `paper-leaf-1.21.11` PASS.
@@ -226,7 +230,9 @@ Verifies the generated default config values and that the default
 - `26.4`/`26.4.1` run under Xvfb rendering; others use `--no-render`.
 
 All eight versions passed (`ok=true`, `chat_match=true`,
-`default_config_match=true`, `121` config keys, zero server-log errors):
+`default_config_match=true`, zero server-log errors). Those baseline runs were
+captured with the earlier `121`-key config; the 7 masking fields were added
+later and are checked as `128` keys in the post-masking matrix reruns below:
 
 | Minecraft | Client | `spawn_entity` | `player_info` | `block_change` | `tile_entity_data` | `entity_destroy` | Storage NBT | Time |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -278,7 +284,65 @@ Result: `BUILD SUCCESSFUL`, output
 `paper-plugin/build/libs/antiesp-paper-1.0.0+1.21.11.jar`. `leafServerDir` can
 also be supplied via the `LEAF_SERVER_DIR` environment variable.
 
-## 7. Earlier baseline verification
+## 7. Real ore / storage masking verification
+
+After adding packet masking, the protocol-level masking path was verified with a
+purpose-built protocol bot (`mask-bot.mjs`) on isolated servers (Fabric 1.21.11
+on port `25630`, Leaf 1.21.11 on port `25570`) while a real client was not
+connected. The probe placed real ores/storage blocks, connected the bot to
+capture initial chunks and live updates, then issued live `setblock` and
+`data merge block` commands next to the bot.
+
+### Fabric 1.21.11 (`srv-1.21.11`)
+
+- Initial chunk `(0,0)` real blocks placed at `(2,-50,2) diamond_ore`,
+  `(3,-50,2) deepslate_diamond_ore`, `(4,-50,2) ancient_debris`,
+  `(2,-50,4) chest`, `(3,-50,4) barrel`, `(4,-50,4) shulker_box`,
+  `(5,-50,4) furnace` all decoded as fillers: `stone`, `deepslate`,
+  `netherrack`, and `deepslate` for the four containers. No hidden ore/storage
+  block states were found anywhere in the chunk and `blockEntities` was `[]`.
+- Live `setblock` updates near the bot arrived masked: `diamond_ore -> stone`,
+  `deepslate_diamond_ore -> deepslate`, `ancient_debris -> netherrack`,
+  `chest/barrel/shulker_box -> deepslate`.
+- `data merge block` on a real chest produced no `tile_entity_data` packet and
+  only a masked `block_change` (`deepslate`).
+- Marked decoy packets passed unchanged: fake `coal_ore`, `redstone_ore`,
+  `lapis_ore`, `deepslate_coal_ore`, `smoker`, `chest`, `shulker_box`
+  `block_change` packets arrived with their real ore/storage states, and decoy
+  `tile_entity_data` arrived with loot `Items` NBT.
+- Server log had zero masking warnings/errors after the Mixin accessor fix.
+
+### Paper / Leaf 1.21.11 (`leaf-test`, flat `maskworld`)
+
+- The probe captured `213` `map_chunk` packets, all decoded without error;
+  scanning every block state in every chunk found **zero** hidden ore/storage
+  states. Chunk `(0,0)` real blocks at `(2,-50,2)`, `(3,-50,2)`, `(4,-50,2)`,
+  `(2,-50,4)`, `(3,-50,4)`, `(4,-50,4)`, `(5,-50,4)` decoded to the same
+  fillers (`stone`, `deepslate`, `netherrack`, `deepslate`), and every chunk had
+  an empty `blockEntities` list (real storage block entities filtered).
+- Live real `setblock` commands produced masked `block_change` packets:
+  `diamond_ore -> stone`, `deepslate_diamond_ore -> deepslate`,
+  `ancient_debris -> netherrack`, `chest/barrel/shulker_box -> deepslate`.
+- Real `data merge block` on the live chest produced no `tile_entity_data` for
+  that position; the 20 observed `tile_entity_data` packets were all marked
+  storage decoys (`ender_chest`, `dispenser`, `smoker`) carrying randomized
+  `Items` NBT.
+- The 47 `block_change` packets were all decoy ore/storage states plus the 6
+  masked live real updates; marked decoy packets were not altered.
+- Server log had zero masking warnings/errors.
+
+### Matrix and config reruns after masking
+
+- Fabric `1.21.11`: `ok=true`, 49/49 exact chat, `128` config keys, all packet
+  minimums met, zero server-log errors.
+- Paper/Leaf `1.21.11` (isolated `leaf-test`): `ok=true`, 49/49 exact chat,
+  `128` config keys, zero server-log errors.
+- Config sanitization/reload suite on both targets: PASS with `128` keys.
+- All 8 Fabric jars were rebuilt after the accessor-mixin changes and the Paper
+  jar was rebuilt; additional 26.x matrix reruns are recorded in
+  `matrix-results.json`.
+
+## 8. Earlier baseline verification
 
 ### PlayerESP reflection harness (1.21.11)
 
@@ -299,8 +363,9 @@ became glowing/red only while PlayerESP was enabled.
 
 ### Stationary player-decoy variance (Paper/Leaf 1.21.11)
 
-Verified on the rebuilt Paper jar with the default config (`121` keys,
-`stationaryChance=0.35`, `stationaryDriftRadius=0.75`). A real 1.21.11 Fabric
+Verified on the rebuilt Paper jar with the then-current default config (`121`
+keys before the 7 masking fields were added; current default is `128`),
+`stationaryChance=0.35`, `stationaryDriftRadius=0.75`. A real 1.21.11 Fabric
 client joined the live Leaf server for 22 s and its captured packets were
 analyzed per player-decoy entity:
 
@@ -316,8 +381,8 @@ Raw evidence: `/home/codersoft/antiesp-verify/report-stationary.json` and
 `/home/codersoft/antiesp-verify/pt-stationary/`.
 
 The rebuilt Fabric `1.21.11` jar was also re-run through the full 49-command
-matrix suite: `49/49` exact chat, `121` config keys, `ok=true`, zero server-log
-errors. All eight Fabric version jars compiled successfully after the change.
+matrix suite: `49/49` exact chat, `ok=true`, zero server-log errors. All eight
+Fabric version jars compiled successfully after the change.
 
 ### Earlier 26.x server smoke tests
 
@@ -346,5 +411,10 @@ path and were covered by the full runtime matrix above.
   results `/home/codersoft/antiesp-verify/defaults-results.json`
 - Stationary-decoy packet capture: `/home/codersoft/antiesp-verify/pt-stationary/`,
   report `/home/codersoft/antiesp-verify/report-stationary.json`
+- Masking protocol bot: `/home/codersoft/antiesp-verify/mask-bot.mjs`
+- Masking probes: `/tmp/opencode/probe-mask.py` (Fabric) and
+  `/tmp/opencode/probe-paper.py` (Paper/Leaf isolated)
+- Isolated Paper/Leaf matrix rerun: `/home/codersoft/antiesp-verify/leaf-isolated-result.json`
+  and `/home/codersoft/antiesp-verify/report-leaf-isolated.json`
 - Built Fabric jars: `build/libs/antiesp-1.0.0+<mc>.jar`
 - Built Paper jar: `paper-plugin/build/libs/antiesp-paper-1.0.0+1.21.11.jar`
