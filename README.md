@@ -3,99 +3,269 @@
 # AntiESP
 
 AntiESP is a server-side (common) Fabric mod for **Minecraft 1.21.11 and every
-stable 26.x release (26.1 through 26.4.1)** that floods client-side player ESP
-mods with fake, invisible player entities.
+stable 26.x release (26.1 through 26.4.1)**, plus a matching Paper/Leaf 1.21.11
+plugin. It floods client-side ESP mods with fake, invisible decoys for players,
+mobs, dropped items, buried ores/blocks and storage block entities.
 
-Around every connected player the server spawns a configurable swarm of decoy
-`RemotePlayer` entities. They are sent only to that player's connection, orbit around
-them, crouch, swing their arms and turn their heads. Normal clients cannot see them
-because their shared flags include the vanilla invisibility bit.
+Normal clients cannot see the decoys:
 
-## Why this works against PlayerESP
+- player decoys are invisible `RemotePlayer` entities;
+- fake mobs are invisible living entities;
+- fake item entities are buried inside solid blocks;
+- fake ores/blocks and storage blocks replace enclosed solid blocks only on the
+  target viewer's connection and are restored when cleared, expired or out of
+  range.
 
-We audited [`coder-soft/playeresp`](https://github.com/coder-soft/playeresp) as the
-reference target. Its entire detection surface is:
+Everything is configurable in `config/antiesp.json` (Fabric) or
+`plugins/AntiESP/antiesp.json` (Paper/Leaf). All values are sanitized to safe
+ranges on load.
 
-- `Entity#isCurrentlyGlowing` is mixin-forced to `true` for any non-local `Player`
-  that is on the client side while ESP is enabled.
-- `Entity#getTeamColor` is mixin-forced to `0xFF0000` (red).
-- Vanilla `LivingEntityRenderer#getRenderType` then returns `RenderTypes.outline`
-  for invisible glowing living entities, so the entity renders as a red outline
-  through walls.
+## What it counters
 
-PlayerESP does **not** check tab-list visibility, entity metadata, health, ping,
-gamemode or whether the player exists on the server. It only asks "is this a
-non-local `Player` on the client?".
+### Player ESP / tracers
 
-AntiESP therefore emits the same protocol sequence a real server uses for a joining
-player, directly to one viewer:
+PlayerESP, Meteor's PlayerESP/Tracers and similar mods draw non-local `Player`
+entities, often regardless of tab-list visibility, metadata or whether the player
+exists on the server. AntiESP emits the normal server spawn sequence directly to
+one viewer:
 
-1. `ClientboundPlayerInfoUpdatePacket` with `ADD_PLAYER` and a random profile
-   (this must precede the spawn, otherwise the client drops the `EntityType.PLAYER` spawn).
-2. `ClientboundAddEntityPacket` with the player entity type, which makes the client
-   construct a real `RemotePlayer` (`instanceof Player`).
-3. `ClientboundSetEntityDataPacket` with:
-   - shared flags = invisible (`0x20`) and sometimes sneaking (`0x02`);
-   - health = `20.0`, so `LivingEntity#isAlive()` and health-based filters pass;
-   - random player model customisation bits (skin parts).
-4. Every `updateIntervalTicks` ticks: a position-sync packet,
-   `ClientboundRotateHeadPacket`, occasional crouch metadata updates and arm-swing
-   packets.
-5. Optional churn (`decoyLifetimeSeconds`) so decoys periodically disappear and new
-   names/UUIDs appear; `listed` optionally adds/removes them from the tab list.
+1. `ClientboundPlayerInfoUpdatePacket` with `ADD_PLAYER` and a random profile.
+2. `ClientboundAddEntityPacket` with `EntityType.PLAYER` (a real `RemotePlayer`).
+3. `ClientboundSetEntityDataPacket` with invisibility, optional sneaking, health
+   and skin-part metadata.
+4. Periodic position sync, head rotation, crouch toggles and arm swings.
 
-Because the client constructs a genuine `RemotePlayer`, there is no
-`instanceof Player` loophole for PlayerESP to exploit. Because the decoys are
-invisible, players without an ESP cannot see them; ESP mods that force glowing still
-render their outlines (the exact vanilla behaviour for invisible glowing entities).
+Player decoys are placed in weighted near/mid/far radius bands, can be below or
+above the viewer, and frequently spawn in side-by-side clusters. Names, skins,
+latency, health, game mode and lifetimes are randomized within config bounds.
 
-Minecraft changed the packet API across the 26.x line, so a small compatibility
-layer (`src/versions/`) selects the right implementation at build time:
+### Mob ESP / tracers
 
-- `pre-26.2` (1.21.11 and 26.1.x): `EntityType.PLAYER`, legacy position-sync and
+Fake living mobs from `mobTypes` orbit the viewer with independent radius, height,
+speed, bobbing and head-aim behavior. They are sent only to the viewer as
+invisible living entities with health metadata. ESP mods that filter by entity
+type, list nearby living entities, or ignore invisibility (as Meteor's
+EntityESP/Tracers can) see them as extra mobs.
+
+### Item ESP
+
+Fake `ItemEntity` spawns with configurable stacks from `itemTypes`. By default
+they are buried inside enclosed solid blocks, so normal clients do not see them
+floating in the open while item ESP / chest-loot style scanners still receive
+their positions and item metadata.
+
+### Block ESP / Xray
+
+Fake ores and other solid blocks from `blockTypes` are sent as client-side
+`ClientboundBlockUpdatePacket` overrides at buried, enclosed solid block
+positions. Normal clients see ordinary terrain; block ESP/Xray modules see
+extra ore blocks. The original server block is never modified and is restored
+on the viewer's connection when the decoy is cleared, expires or leaves range.
+
+### Storage ESP / chest finders
+
+Fake storage blocks from `storageTypes` are sent as client-side block updates
+plus a `ClientboundBlockEntityDataPacket` containing minimal NBT (`id`, `x`, `y`,
+`z`, and optional randomized `Items`). Meteor StorageESP and similar block-entity
+scanners pick up these chests, barrels, furnaces, shulkers and other containers.
+The real world block is restored when the decoy ends.
+
+## Compatibility across 26.x
+
+Minecraft changed packet and registry APIs across the 26.x line, so a small
+build-time compatibility layer lives in `src/versions/`:
+
+- `pre-26.2` (1.21.11 and 26.1.x): `EntityType.PLAYER`, legacy position sync and
   `ClientboundAnimatePacket` swing actions.
 - `26.2`: `EntityTypes.PLAYER`, otherwise the same packet flow.
 - `26.3`: `EntityTypes.PLAYER`, `ClientboundEntityPositionSyncPacket` with
-  `PositionPath`, and `ClientboundSwingAnimationPacket` instead of swing actions in
-  `ClientboundAnimatePacket`.
+  `PositionPath`, and `ClientboundSwingAnimationPacket`.
 - `26.4`: same as 26.3 with the extra head-rotation field on the position-sync
-  packet and the relocated command permission constant.
+  packet and relocated command permission constants.
+
+The Paper/Leaf plugin targets 1.21.11 and mirrors the Fabric config/commands.
 
 ## Configuration
 
-`config/antiesp.json` (created with defaults on first launch):
+Fabric path: `config/antiesp.json`
+Paper/Leaf path: `plugins/AntiESP/antiesp.json`
+
+The file is generated with all defaults on first launch. Invalid/out-of-range
+values are clamped and the sanitized file is written back.
+
+### Global
 
 | Field | Default | Description |
 | --- | --- | --- |
 | `enabled` | `true` | Master switch. |
-| `decoysPerPlayer` | `24` | Decoys spawned around each viewer (0-128). |
-| `radius` | `12.0` | Maximum orbit radius in blocks (1-64). |
-| `minRadius` | `2.5` | Minimum orbit radius. |
-| `heightSpread` | `5.0` | Random vertical offset range above the viewer. |
-| `invisible` | `true` | Set the vanilla invisibility flag on decoys. |
-| `listed` | `false` | Include decoys in the viewer's tab list. |
-| `updateIntervalTicks` | `2` | Position/rotation resend interval. |
+
+### Player decoys
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `playersEnabled` | `true` | Enable fake player decoys. |
+| `decoysPerPlayer` | `48` | Target player decoys per viewer (0-256). |
+| `minRadius` | `2.5` | Closest orbit radius. |
+| `nearRadius` | `7.0` | Upper edge of the near radius band. |
+| `farRadius` | `15.0` | Upper edge of the mid band / start of far band. |
+| `radius` | `24.0` | Maximum orbit radius (1-64). |
+| `nearWeight` | `0.35` | Weight for spawning in the near band. |
+| `midWeight` | `0.35` | Weight for the mid band. |
+| `farWeight` | `0.30` | Weight for the far band. |
+| `minHeight` | `-6.0` | Minimum vertical offset from viewer. |
+| `maxHeight` | `10.0` | Maximum vertical offset from viewer. |
+| `sideBySideChance` | `0.35` | Chance a spawn group is a side-by-side cluster. |
+| `sideBySideMinCount` | `2` | Minimum players in a cluster. |
+| `sideBySideMaxCount` | `5` | Maximum players in a cluster. |
+| `sideBySideSpacing` | `0.7` | Base spacing between clustered players. |
+| `sideBySideSpacingJitter` | `0.15` | Random spacing jitter. |
+| `sideBySideHeightJitter` | `0.35` | Random height jitter inside a cluster. |
+| `sideBySideRadiusJitter` | `0.35` | Random radial jitter inside a cluster. |
+| `invisible` | `true` | Set vanilla invisibility on player decoys. |
+| `listed` | `false` | Add player decoys to the viewer's tab list. |
+| `updateIntervalTicks` | `2` | Position/rotation update interval. |
 | `orbitSpeed` | `0.45` | Base angular orbit speed. |
-| `spawnBatchPerTick` | `4` | Decoys spawned per tick until the target is reached. |
-| `decoyLifetimeSeconds` | `0` | Average lifetime for churn (`0` = never expire). |
+| `orbitSpeedVariance` | `0.55` | Per-decoy speed variation (0-0.95). |
+| `orbitRadiusAmplitude` | `2.5` | Radial oscillation amplitude. |
+| `orbitRadiusFrequencyMin` | `0.15` | Minimum radial oscillation frequency. |
+| `orbitRadiusFrequencyMax` | `0.60` | Maximum radial oscillation frequency. |
+| `bobAmplitudeMin` | `0.15` | Minimum vertical bobbing amplitude. |
+| `bobAmplitudeMax` | `0.80` | Maximum vertical bobbing amplitude. |
+| `bobFrequencyMin` | `0.6` | Minimum bobbing frequency. |
+| `bobFrequencyMax` | `2.2` | Maximum bobbing frequency. |
+| `pitchJitter` | `8.0` | Head pitch randomization in degrees. |
+| `pitchMin` | `-60.0` | Minimum head pitch. |
+| `pitchMax` | `60.0` | Maximum head pitch. |
+| `playerHealth` | `20.0` | Health metadata sent for decoys. |
+| `crouchChance` | `0.20` | Chance to use crouch/stand cycles. |
+| `crouchToggleMinTicks` | `60` | Minimum crouch/stand duration. |
+| `crouchToggleMaxTicks` | `300` | Maximum crouch/stand duration. |
+| `actionIntervalMinTicks` | `40` | Minimum arm-swing interval. |
+| `actionIntervalMaxTicks` | `240` | Maximum arm-swing interval. |
+| `offhandSwingChance` | `0.25` | Chance an arm swing uses the off hand. |
+| `latencyMin` | `15` | Minimum fake ping (ms). |
+| `latencyMax` | `235` | Maximum fake ping (ms). |
+| `adventureChance` | `0.125` | Chance a decoy uses adventure mode. |
+| `skinPartsMin` | `0` | Minimum skin-part bitmask. |
+| `skinPartsMax` | `127` | Maximum skin-part bitmask. |
+| `skinPartsRequiredMask` | `64` | Bits always set in the skin mask. |
+| `nameNumberChance` | `0.25` | Chance to append a random number to a name. |
+| `nameMaxLength` | `16` | Maximum decoy name length (3-16). |
+| `namePrefixes` | built-in list | Name prefixes. |
+| `nameSuffixes` | built-in list | Name suffixes. |
+| `spawnBatchPerTick` | `8` | Player decoys spawned per tick until target reached. |
+| `decoyLifetimeSeconds` | `0` | Average churn lifetime (`0` = never expire). |
+
+### Fake mobs
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `fakeMobsEnabled` | `true` | Enable fake living mobs. |
+| `fakeMobsPerPlayer` | `16` | Target fake mobs per viewer (0-256). |
+| `mobTypes` | 23 mob IDs | Allowed entity IDs. |
+| `mobInvisible` | `true` | Set invisibility on fake mobs. |
+| `mobHealth` | `20.0` | Health metadata. |
+| `mobMinRadius` | `2.0` | Minimum orbit radius. |
+| `mobRadius` | `20.0` | Maximum orbit radius. |
+| `mobMinHeight` | `-5.0` | Minimum vertical offset. |
+| `mobMaxHeight` | `10.0` | Maximum vertical offset. |
+| `mobOrbitSpeed` | `0.25` | Base angular speed. |
+| `mobOrbitSpeedVariance` | `0.55` | Speed variation. |
+| `mobOrbitRadiusAmplitude` | `1.5` | Radial oscillation amplitude. |
+| `mobBobAmplitude` | `0.3` | Vertical bobbing amplitude. |
+| `mobBobFrequency` | `0.5` | Vertical bobbing frequency. |
+| `mobPitchJitter` | `10.0` | Head pitch jitter. |
+| `mobPitchMin` | `-60.0` | Minimum head pitch. |
+| `mobPitchMax` | `60.0` | Maximum head pitch. |
+| `mobUpdateIntervalTicks` | `2` | Movement update interval. |
+| `mobSpawnBatchPerTick` | `4` | Spawns per tick until target reached. |
+| `mobLifetimeSeconds` | `0` | Average churn lifetime (`0` = never expire). |
+| `mobResendTicks` | `0` | Full despawn/respawn refresh interval (`0` = off). |
+
+### Fake items
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `fakeItemsEnabled` | `true` | Enable fake item entities. |
+| `fakeItemsPerPlayer` | `12` | Target fake items per viewer (0-256). |
+| `itemTypes` | 14 item IDs | Allowed item IDs. |
+| `fakeItemStackCountMin` | `1` | Minimum stack count. |
+| `fakeItemStackCountMax` | `16` | Maximum stack count. |
+| `fakeItemMinRadius` | `2.0` | Minimum radius. |
+| `fakeItemRadius` | `16.0` | Maximum radius. |
+| `fakeItemMinHeight` | `-8.0` | Minimum vertical offset. |
+| `fakeItemMaxHeight` | `6.0` | Maximum vertical offset. |
+| `fakeItemBury` | `true` | Place items inside solid blocks. |
+| `fakeItemRequireEnclosed` | `true` | Require all six neighbors to be solid. |
+| `fakeItemDespawnMargin` | `16.0` | Extra radius before despawning. |
+| `fakeItemSpawnBatchPerTick` | `4` | Spawns per tick. |
+| `fakeItemLifetimeSeconds` | `0` | Average churn lifetime (`0` = never expire). |
+| `fakeItemResendTicks` | `100` | Despawn/respawn refresh interval (`0` = off). |
+
+### Fake blocks (block ESP / Xray)
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `fakeBlocksEnabled` | `true` | Enable fake block overrides. |
+| `fakeBlocksPerPlayer` | `24` | Target fake blocks per viewer (0-256). |
+| `blockTypes` | 19 ore IDs | Allowed block IDs. |
+| `fakeBlockMinRadius` | `3.0` | Minimum radius. |
+| `fakeBlockRadius` | `24.0` | Maximum radius. |
+| `fakeBlockMinHeight` | `-24.0` | Minimum vertical offset. |
+| `fakeBlockMaxHeight` | `-2.0` | Maximum vertical offset. |
+| `fakeBlockRequireSolid` | `true` | Require a solid original block. |
+| `fakeBlockRequireEnclosed` | `true` | Require all six neighbors to be solid. |
+| `fakeBlockDespawnMargin` | `16.0` | Extra radius before restoring. |
+| `fakeBlockBatchPerTick` | `8` | Spawns per tick. |
+| `fakeBlockResendTicks` | `100` | Block-update refresh interval (`0` = off). |
+| `fakeBlockLifetimeSeconds` | `0` | Average churn lifetime (`0` = never expire). |
+
+### Fake storage (StorageESP / chest finders)
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `fakeStorageEnabled` | `true` | Enable fake storage block entities. |
+| `fakeStoragePerPlayer` | `12` | Target fake storage blocks per viewer (0-256). |
+| `storageTypes` | 12 block IDs | Allowed container block IDs. |
+| `fakeStorageMinRadius` | `3.0` | Minimum radius. |
+| `fakeStorageRadius` | `20.0` | Maximum radius. |
+| `fakeStorageMinHeight` | `-8.0` | Minimum vertical offset. |
+| `fakeStorageMaxHeight` | `6.0` | Maximum vertical offset. |
+| `fakeStorageRequireSolid` | `true` | Require a solid original block. |
+| `fakeStorageRequireEnclosed` | `true` | Require all six neighbors to be solid. |
+| `fakeStorageIncludeItems` | `true` | Include randomized `Items` NBT. |
+| `fakeStorageItemCountMin` | `1` | Minimum loot entries (0-27). |
+| `fakeStorageItemCountMax` | `12` | Maximum loot entries (0-27). |
+| `storageLootItems` | 14 item IDs | Allowed loot item IDs. |
+| `fakeStorageDespawnMargin` | `16.0` | Extra radius before restoring. |
+| `fakeStorageBatchPerTick` | `4` | Spawns per tick. |
+| `fakeStorageResendTicks` | `100` | Block-update/block-entity refresh interval. |
+| `fakeStorageLifetimeSeconds` | `0` | Average churn lifetime (`0` = never expire). |
 
 ## Commands
 
-`/antiesp status` shows the active configuration and your decoy count.
+`/antiesp status` shows the active configuration, feature flags, total active
+decoys and the player/mob/item/block/storage breakdown.
 
-Operator (permission level 2 / gamemaster) commands:
+Operator (Fabric permission level 2 / Paper `antiesp.admin`) commands:
 
 - `/antiesp toggle on|off`
-- `/antiesp count <0-128>`
+- `/antiesp count <0-256>` (player decoys)
+- `/antiesp mobs <0-256>`
+- `/antiesp items <0-256>`
+- `/antiesp blocks <0-256>`
+- `/antiesp storage <0-256>`
 - `/antiesp radius <1-64>`
 - `/antiesp invisible on|off`
 - `/antiesp listed on|off`
+- `/antiesp feature <players|mobs|items|blocks|storage> <on|off>`
+- `/antiesp reload`
 - `/antiesp respawn`
-- `/antiesp clear` (removes decoys and disables the mod until re-enabled)
+- `/antiesp clear` (removes all decoys and restores blocks, then disables the mod until re-enabled)
 
-Changes are saved to `config/antiesp.json`.
+Changes are saved to the config file.
 
-## Requirements and building
+## Requirements and building (Fabric)
 
 All builds use Fabric Loader `>=0.20.1`. The mod declares Fabric API as a wildcard
 dependency; the versions below are the ones used for the build and verification
@@ -136,17 +306,42 @@ for spec in \
 done
 ```
 
-The output jars are `build/libs/antiesp-1.0.0+<minecraft_version>.jar` (plus
-matching `-sources.jar` files). Each jar is a regular mod: put the jar matching your
-server's Minecraft version in `mods/` together with Fabric API and it starts working
-without any client-side installation.
+Output jars are `build/libs/antiesp-1.0.0+<minecraft_version>.jar` (plus matching
+`-sources.jar` files). Each jar is a regular server-side mod: put the jar matching
+your server's Minecraft version in `mods/` together with Fabric API.
 
-The GitHub Actions workflow builds the full matrix and uploads one artifact per
-Minecraft version.
+## Paper / Leaf plugin (1.21.11)
 
-## Verification with PlayerESP
+The Paper plugin lives in `paper-plugin/` and mirrors the Fabric config, commands
+and decoy features. It compiles against the local Leaf 1.21.11 server jars with
+Java 21 and has no external plugin dependencies.
 
-The repository was verified against a Minecraft 1.21.11 Fabric dedicated server
-running AntiESP + Fabric API and a Minecraft 1.21.11 Fabric client running Fabric API +
-PlayerESP. See [TESTING.md](TESTING.md) for the test setup, captured evidence and
-results, along with the 26.x runtime smoke tests.
+```bash
+cd paper-plugin
+JAVA_HOME=/usr/lib/jvm/java-25-openjdk PATH=/usr/lib/jvm/java-25-openjdk/bin:$PATH \
+  ../gradlew build
+```
+
+Output: `paper-plugin/build/libs/antiesp-paper-1.0.0+1.21.11.jar`. Copy it to the
+server's `plugins/` directory and restart; config is written to
+`plugins/AntiESP/antiesp.json`.
+
+Note: the Paper plugin resolves `BuiltInRegistries.BLOCK_ENTITY_TYPE` reflectively
+by field name because Paper's plugin remapper rewrites its descriptor to `IdMap`
+even though the 1.21.11 runtime field is typed `Registry`, which would otherwise
+throw `NoSuchFieldError` when spawning storage decoys.
+
+## Verification
+
+The repository was verified with:
+
+- full Fabric builds for `1.21.11`, `26.1`, `26.1.1`, `26.1.2`, `26.2`, `26.3`,
+  `26.4`, `26.4.1`;
+- a Paper/Leaf 1.21.11 server with the plugin;
+- a real 1.21.11 Fabric client running **PlayerESP + Meteor Client** against the
+  Leaf server, with all five decoy categories active;
+- protocol packet capture confirming player/mob/item spawns, block updates,
+  block-entity data with loot NBT, and block restoration on disconnect.
+
+See [TESTING.md](TESTING.md) for the exact setup, commands, captured evidence and
+results, including the earlier 26.x runtime smoke tests.

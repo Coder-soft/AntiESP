@@ -1,0 +1,15 @@
+package org.codersoft.antiesp.mixin;
+
+import net.minecraft.network.syncher.EntityDataAccessor;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.ItemStack;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(ItemEntity.class)
+public interface ItemEntityDataAccessors {
+	@Accessor("DATA_ITEM")
+	static EntityDataAccessor<ItemStack> antiesp$item() {
+		throw new AssertionError();
+	}
+}

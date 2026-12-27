@@ -1,133 +1,136 @@
 # Testing AntiESP
 
-AntiESP has two layers of verification:
+AntiESP is verified at three levels:
 
-1. **Behaviour against PlayerESP** on Minecraft 1.21.11 (real client, real
-   PlayerESP mod, reflection harness).
-2. **Multi-version build, server and join verification** for 1.21.11 and every
-   stable 26.x release (`26.1` through `26.4.1`).
+1. **Expanded decoy suite (players + mobs + items + blocks + storage)** on a
+   Paper/Leaf 1.21.11 server with a real Fabric client running PlayerESP and
+   Meteor Client, plus protocol packet capture.
+2. **Fabric build matrix** for 1.21.11 and every stable 26.x release (`26.1`
+   through `26.4.1`) and the Paper plugin build.
+3. **Earlier baseline verification** against PlayerESP and the 26.x runtime
+   smoke tests.
 
-## 1. PlayerESP verification (Minecraft 1.21.11)
-
-AntiESP was verified in a real Minecraft **1.21.11** client against
-[`coder-soft/playeresp`](https://github.com/coder-soft/playeresp).
+## 1. Expanded decoy suite verification (1.21.11)
 
 ### Test setup
 
 #### Server
 
-- Minecraft `1.21.11` dedicated server, Fabric Loader `0.20.1`
-- Fabric API `0.141.7+1.21.11`
-- AntiESP `antiesp-1.0.0+1.21.11.jar`, default `config/antiesp.json`
-  (`enabled=true`, `decoysPerPlayer=24`, `radius=12.0`, `invisible=true`,
-  `listed=false`)
-- `online-mode=false`, port `25575`, flat world, `playtest` opped at level 4
+- Leaf `1.21.11-179-12f438e` dedicated server on `127.0.0.1:25565`
+- AntiESP Paper plugin `antiesp-paper-1.0.0+1.21.11.jar`
+- Config: `plugins/AntiESP/antiesp.json`, generated defaults:
+  - `enabled=true`
+  - players: `decoysPerPlayer=48`, `radius=24.0`, radius bands
+    `minRadius=2.5`, `nearRadius=7.0`, `farRadius=15.0`, height `-6..10`,
+    side-by-side clusters enabled (`sideBySideChance=0.35`, count `2..5`)
+  - mobs: `fakeMobsEnabled=true`, `fakeMobsPerPlayer=16`
+  - items: `fakeItemsEnabled=true`, `fakeItemsPerPlayer=12`, buried/enclosed
+  - blocks: `fakeBlocksEnabled=true`, `fakeBlocksPerPlayer=24`, buried/enclosed
+  - storage: `fakeStorageEnabled=true`, `fakeStoragePerPlayer=12`, loot NBT on
+- `online-mode=false`, flat test world
 
 #### Client mods
 
-- Fabric API `0.141.7+1.21.11`
-- PlayerESP `1.0-SNAPSHOT` (built from the source repository above)
-- A client-only test harness (`antiesp-harness 1.0.0`, kept outside the mod's
-  production sources) that:
-  1. waits 120 client ticks after joining, logs player counts and takes a
-     baseline screenshot;
-  2. sets PlayerESP's `PlayerespClient.espEnabled` field to `true` through
-     reflection, waits 40 ticks, logs the result and requests a screenshot;
-  3. disables ESP again, waits 20 ticks, and logs whether the glow/color
-     returned to normal.
+- Fabric API `0.141.4+1.21.11`
+- PlayerESP `1.0-SNAPSHOT` (built from
+  [`coder-soft/playeresp`](https://github.com/coder-soft/playeresp))
+- Meteor Client `1.21.11-83`
 
-For every non-local `AbstractClientPlayer` it counts: total players,
-`RemotePlayer` instances, `isInvisible()`, `isCurrentlyGlowing()`,
-`getTeamColor() == 0xFF0000`, and `getHealth() > 0`, plus the number of listed
-tab-list players.
+#### Protocol/status check
 
-#### Launch
+The stock `playtestmc --bot` packet logger hit a harness-side
+`ERR_STREAM_WRITE_AFTER_END` once the 112-decoy stream kept arriving during
+shutdown. A small Node `minecraft-protocol` script (`/tmp/opencode/antiesp-bot.mjs`)
+joined the same server, waited 2.5 s and ran `/antiesp status`:
+
+```text
+[AntiESP] enabled=true count=48 active=112 (you: 112) radius=24.0 invisible=true listed=false features[players=on mobs=on items=on blocks=on storage=on] active[players=48 mobs=16 items=12 blocks=24 storage=12]
+```
+
+Server console had no `AntiESP` exceptions and no `NoSuchFieldError` after the
+storage fix.
+
+#### Real Fabric client (PlayerESP + Meteor Client)
+
+Run with real rendering under playtestmc/Xvfb:
 
 ```bash
 playtestmc run \
   --mc 1.21.11 --loader fabric:0.20.1 \
-  --mods /tmp/opencode/antiesp-testmods \
-  --server 127.0.0.1:25575 \
+  --mods /tmp/opencode/antiesp-meteor-testmods \
+  --server 127.0.0.1:25565 \
   --commands "antiesp status" \
-  --join-delay 3000 --command-delay 1000 --stay 60000 \
-  --timeout 1200 --cpus 0-3 --nice 0 \
-  --no-render \
-  --root /tmp/opencode/pt-antiesp-1 \
-  --report /tmp/opencode/pt-antiesp-5-report.json
+  --join-delay 3000 --command-delay 1000 --stay 5000 \
+  --timeout 600 --cpus 0-3 --nice 0 \
+  --root /tmp/opencode/pt-antiesp-meteor-render \
+  --report /tmp/opencode/pt-antiesp-meteor-render-report.json
 ```
 
-`--no-render` keeps the real Minecraft client, Fabric loader and mods, but
-stubs out LWJGL rendering. It was used for the recorded passing run because
-software rendering under heavy host CPU load delayed client chunk loading past
-the server's keep-alive timeout. The client-side entity list, PlayerESP mixins
-and harness checks all ran normally.
-
-### Results
-
-Report outcome: **`ready`** — joined `127.0.0.1:25575` in 273.9 s, ran
-`/antiesp status`, logged 42,793 packets, and exited cleanly after the stay.
-
-Command response:
+Result: **`ready`**, joined in 53.5 s, 43,388 packets, 5 issues (all expected
+offline-mode auth/Realms/narrator/audio warnings; no AntiESP or client crash):
 
 ```text
-[AntiESP] enabled=true count=24 active=24 (you: 24) radius=12.0 invisible=true listed=false
+/antiesp status -> [AntiESP] enabled=true count=48 active=112 (you: 112) radius=24.0 invisible=true listed=false features[players=on mobs=on items=on blocks=on storage=on] active[players=48 mobs=16 items=12 blocks=24 storage=12]
 ```
 
-Client log (`HARNESS_*` lines):
+Client log confirmed both mods loaded:
 
 ```text
-HARNESS_BEFORE esp=false total=24 remote=24 invisible=24 glowing=0 red=0 healthy=24 listed=1
-HARNESS_ENABLE_ESP ok=true now=true
-HARNESS_AFTER esp=true total=24 remote=24 invisible=24 glowing=24 red=24 healthy=24 listed=1 PASS=true
-HARNESS_DISABLE_ESP ok=true now=false
-HARNESS_FINAL_OFF esp=false total=24 remote=24 invisible=24 glowing=0 red=0 healthy=24 listed=1 PASS=true
+[Render thread/INFO]: Initializing Meteor Client
+...
+- meteor-client 1.21.11-83
+- playeresp 1.0-SNAPSHOT
 ```
 
-What this shows:
-
-- All 24 decoys are client-side `RemotePlayer` instances, invisible, and have
-  health `20` (alive).
-- With PlayerESP disabled, none are glowing or red.
-- With PlayerESP enabled, all 24 are reported as glowing (`isCurrentlyGlowing`
-  mixin) and have team color `0xFF0000` (`getTeamColor` mixin), confirming the
-  decoys pass PlayerESP's checks and enter its outline path.
-- With PlayerESP disabled again, all glow and red color disappear.
-- `listed=1` is the local player only, so `listed=false` keeps decoys out of
-  the tab list.
-
-Packet capture summary for the run:
+Packet capture summary from that run:
 
 ```text
-42793 total: sync_entity_position ×20196, entity_head_rotation ×20196,
-tick_end ×1470, animation ×289, entity_metadata ×250, update_time ×85,
-position ×73, map_chunk ×49, ... player_info / spawn_entity for the 24 decoys
+43388 total (entity_head_rotation ×18013, sync_entity_position ×15144,
+rel_entity_move ×3001, entity_velocity ×2786, entity_move_look ×2132,
+entity_metadata ×406, tick_end ×355, spawn_entity ×231, ...)
 ```
 
-The full per-packet capture also contains the initial `player_info` updates,
-`add_entity` (`spawn_entity`) packets for 24 player entities, metadata updates
-with invisibility, and periodic movement/head-rotation streams.
+Additional packet categories observed:
 
-Server console command checks after the client run:
+- `spawn_entity`: includes 48 player decoys (`type=155` in 1.21.11), plus
+  fake mobs and fake items (mixed with existing world entities in the test world).
+- `block_change` ×181: fake ore/block and storage overrides plus restoration
+  packets as decoys expired, moved out of range, or the client disconnected.
+- `tile_entity_data` ×60: fake storage block entities with `id`, `x`, `y`, `z`
+  and randomized `Items` NBT, including periodic resends.
 
-```text
-> antiesp status
-[AntiESP] enabled=true count=24 active=0 radius=12.0 invisible=true listed=false
-> antiesp toggle off
-[AntiESP] disabled
-> antiesp status
-[AntiESP] enabled=false count=24 active=0 radius=12.0 invisible=true listed=false
-> antiesp toggle on
-[AntiESP] enabled
-> antiesp status
-[AntiESP] enabled=true count=24 active=0 radius=12.0 invisible=true listed=false
+An earlier no-render PlayerESP-only run also joined successfully (67.0 s,
+19,776 packets) with `block_change` ×72 and `tile_entity_data` ×24. Meteor
+Client cannot start under `--no-render` because its font init requires LWJGL;
+it started normally with real rendering.
+
+#### Fixes found during testing
+
+- **Mob decoys were 0 active**: in 1.21.11+ `EntityType#getBaseClass()` returns
+  `Entity` for every entity type, so the old `LivingEntity`/`Player` base-class
+  filter rejected every mob. Both Fabric and Paper now reject `MobCategory.MISC`
+  instead, which accepts living mobs while excluding items, arrows, boats, etc.
+  Fake mob health metadata is sent for non-MISC types.
+- **Paper storage `NoSuchFieldError`**: Paper's plugin remapper rewrote
+  `BuiltInRegistries.BLOCK_ENTITY_TYPE`'s descriptor from `Registry` to `IdMap`
+  even though the runtime field is `Registry`. The Paper plugin now resolves that
+  registry reflectively by field name and invokes `getOptional`/`getKey` through
+  reflection, avoiding the baked descriptor.
+
+### Paper plugin build
+
+```bash
+cd paper-plugin
+JAVA_HOME=/usr/lib/jvm/java-25-openjdk PATH=/usr/lib/jvm/java-25-openjdk/bin:$PATH \
+  ../gradlew build --console=plain
 ```
 
-## 2. Multi-version verification (1.21.11 + all 26.x)
+Result: `BUILD SUCCESSFUL`, output
+`paper-plugin/build/libs/antiesp-paper-1.0.0+1.21.11.jar`.
 
-### Build matrix
+## 2. Fabric build matrix
 
-Every supported version was built with the compatibility source set selected
-by `build.gradle`:
+Every supported version was built after the expanded decoy changes:
 
 ```bash
 for spec in \
@@ -146,100 +149,77 @@ for spec in \
 done
 ```
 
-All 8 builds succeeded, producing `build/libs/antiesp-1.0.0+<mc>.jar` (plus
-matching `-sources.jar` files).
+All 8 builds succeeded, producing `build/libs/antiesp-1.0.0+<mc>.jar` and
+matching `-sources.jar` files.
 
-### Server smoke tests
+`ItemEntityDataAccessors` was checked against the mapped `ItemEntity` class for
+1.21.11 and 26.x: `DATA_ITEM` exists with the expected
+`EntityDataAccessor<ItemStack>` type on every version.
 
-Each version's dedicated Fabric server (Fabric Loader `0.20.1`, matching Fabric
-API from the table above) was started with its versioned jar. Every server
-logged `AntiESP initialized` and responded correctly to the console commands:
+## 3. Earlier baseline verification
+
+### PlayerESP verification (1.21.11, baseline defaults)
+
+Before the expanded decoy suite, AntiESP was verified with a real 1.21.11 Fabric
+client running PlayerESP and a reflection harness (defaults then:
+`decoysPerPlayer=24`, `radius=12.0`). The harness reported:
 
 ```text
-antiesp status
-antiesp toggle off
-antiesp status
-antiesp toggle on
-antiesp count 4
-antiesp radius 8
-antiesp status
-antiesp count 24
-antiesp radius 12
-antiesp status
+HARNESS_BEFORE esp=false total=24 remote=24 invisible=24 glowing=0 red=0 healthy=24 listed=1
+HARNESS_ENABLE_ESP ok=true now=true
+HARNESS_AFTER esp=true total=24 remote=24 invisible=24 glowing=24 red=24 healthy=24 listed=1 PASS=true
+HARNESS_DISABLE_ESP ok=true now=false
+HARNESS_FINAL_OFF esp=false total=24 remote=24 invisible=24 glowing=0 red=0 healthy=24 listed=1 PASS=true
 ```
 
-| Minecraft | Jar | Server boot + console commands | Client join test |
-| --- | --- | --- | --- |
-| `1.21.11` | `antiesp-1.0.0+1.21.11.jar` | PASS | PASS (rebuilt jar) |
-| `26.1` | `antiesp-1.0.0+26.1.jar` | PASS | PASS |
-| `26.1.1` | `antiesp-1.0.0+26.1.1.jar` | PASS | not run separately (same `pre-26.2` code as 26.1) |
-| `26.1.2` | `antiesp-1.0.0+26.1.2.jar` | PASS | not run separately (same `pre-26.2` code as 26.1) |
-| `26.2` | `antiesp-1.0.0+26.2.jar` | PASS | PASS |
-| `26.3` | `antiesp-1.0.0+26.3.jar` | PASS | PASS |
-| `26.4` | `antiesp-1.0.0+26.4.jar` | PASS | PASS |
-| `26.4.1` | `antiesp-1.0.0+26.4.1.jar` | PASS | PASS |
+All 24 decoys were client-side `RemotePlayer` instances, invisible, alive, and
+became glowing/red only while PlayerESP was enabled.
 
-The rebuilt `1.21.11` jar was also re-verified at runtime against a real client
-(no PlayerESP mod loaded): it joined, reported `active=24`, streamed decoy
-position/head/arm packets, and passed the console toggle checks.
+### 26.x server smoke tests (baseline)
 
-### Client join results
+Each version's dedicated Fabric server (Fabric Loader `0.20.1`, matching Fabric
+API from the README table) was started with its versioned jar. Every server
+logged `AntiESP initialized` and responded to the console commands
+`antiesp status`, `toggle off/on`, `count`, and `radius`.
 
-A real Fabric client (Fabric Loader `0.20.1`, no client mods needed) joined each
-server, ran `/antiesp status`, and stayed connected long enough to exercise
-decoy spawning, movement, head rotation and arm swings.
+| Minecraft | Server boot + console commands | Client join test (baseline) |
+| --- | --- | --- |
+| `1.21.11` | PASS | PASS |
+| `26.1` | PASS | PASS |
+| `26.1.1` | PASS | not run separately (same `pre-26.2` code as 26.1) |
+| `26.1.2` | PASS | not run separately (same `pre-26.2` code as 26.1) |
+| `26.2` | PASS | PASS |
+| `26.3` | PASS | PASS |
+| `26.4` | PASS | PASS |
+| `26.4.1` | PASS | PASS |
 
-| Minecraft | Join time | `/antiesp status` | Decoy packet evidence (clientbound) |
-| --- | --- | --- | --- |
-| `1.21.11` | 75.6 s | `active=24 (you: 24)` | 17,167 packets: `sync_entity_position` ×8088, `entity_head_rotation` ×8088, `animation` ×121, `entity_metadata` ×109, `spawn_entity` ×24 |
-| `26.1` | 73.4 s | `active=24 (you: 24)` | 20,346 packets: `sync_entity_position` ×8778, `entity_head_rotation` ×8650, `animation` ×117, `entity_metadata` ×143, `spawn_entity` ×47 |
-| `26.2` | 60.5 s | `active=24 (you: 24)` | 14,219 packets: `entity_position_sync` ×6446, `rotate_head` ×6443, `animate` ×96, `set_entity_data` ×98 |
-| `26.3` | 66.8 s | `active=24 (you: 24)` | 13,838 packets: `rotate_head` ×6419, `entity_position_sync` ×6398, `swing_animation` ×95, `set_entity_data` ×94 |
-| `26.4` | 67.4 s | `active=24 (you: 24)` | 16,824 packets: `rotate_head` ×6689, `entity_position_sync` ×6685, `swing_animation` ×96, `set_entity_data` ×141 |
-| `26.4.1` | 137.7 s | `active=24 (you: 24)` | 15,804 packets: `rotate_head` ×6302, `entity_position_sync` ×6277, `swing_animation` ×90, `set_entity_data` ×142 |
-
-Every join run also verified server console toggling after the client left:
-`antiesp toggle off` → `enabled=false ... active=0`, then `antiesp toggle on` →
-`enabled=true ... active=0`.
-
-The `26.4`/`26.4.1` clients require real graphics backend initialization even
-for a headless run, so those two were launched with software Vulkan/OpenGL under
-Xvfb/Wayland. The only logged client errors were expected offline-mode
-auth/Realms/narrator/audio warnings; the game joined and rendered normally.
-
-### Compatibility findings fixed during verification
+### Compatibility findings fixed during earlier verification
 
 - `26.4` Fabric API `4.0.6` rejects custom lambda command permission predicates.
-  `Compat.gamemasterRequirement()` now returns `Commands.hasPermission(...)`
-  directly (`PermissionProviderCheck`).
+  `Compat.gamemasterRequirement()` returns `Commands.hasPermission(...)` directly.
 - `26.4` requires command argument types to be `SerializableArgument` wrappers.
-  `Compat.integerArgument` / `doubleArgument` and their getters use
-  `IntegerArgument` / `DoubleArgument` on `26.4` and Brigadier argument types on
-  older versions.
+  `Compat.integerArgument` / `doubleArgument` use `IntegerArgument` /
+  `DoubleArgument` on `26.4`.
 - `26.4` added a head-rotation field to `ClientboundEntityPositionSyncPacket`.
 - `26.3` replaced the swing action in `ClientboundAnimatePacket` with
   `ClientboundSwingAnimationPacket` and introduced `PositionPath`.
 - `26.2` moved `EntityType.PLAYER` to `EntityTypes.PLAYER`.
 
-Test-tool note: the stock `playtestmc` protocol relay did not know about the
-`26.4` `setup_compression` login packet or its deferred compression activation
-and `26.4`'s new graphics backend selection. A temporary local test-only patch
-was used to complete those two client joins and then reverted; it was not part
-of AntiESP.
+## Raw evidence (local paths from the runs)
 
-## Raw evidence (local paths from the test runs)
-
-- 1.21.11 PlayerESP report: `/tmp/opencode/pt-antiesp-5-report.json`
-- 1.21.11 PlayerESP client log:
-  `/tmp/opencode/pt-antiesp-1/instances/1.21.11-fabric-0.20.1/logs/playtest-2026-12-26T12-41-25-975Z.log`
-- 1.21.11 PlayerESP packet log:
-  `/tmp/opencode/pt-antiesp-1/instances/1.21.11-fabric-0.20.1/packets.jsonl`
-- Rebuilt 1.21.11 client join report: `/tmp/opencode/pt-1.21.11-report.json`
-- 26.1 report: `/tmp/opencode/pt-26.1-report.json`
-- 26.2 report: `/tmp/opencode/pt-26.2-report.json`
-- 26.3 report: `/tmp/opencode/pt-26.3-report.json`
-- 26.4 report: `/tmp/opencode/pt-render-26.4-report.json`
-- 26.4.1 report: `/tmp/opencode/pt-render-26.4.1-report.json`
-- Server logs: `/tmp/opencode/antiesp-server/server.log` and
-  `/tmp/opencode/srv-<mc>/server.log`
-- Built jars: `build/libs/antiesp-1.0.0+<mc>.jar`
+- Expanded Paper/Leaf protocol status check: `/tmp/opencode/antiesp-bot.mjs`
+- Real client (PlayerESP + Meteor) report:
+  `/tmp/opencode/pt-antiesp-meteor-render-report.json`
+- Real client (PlayerESP + Meteor) client log:
+  `/tmp/opencode/pt-antiesp-meteor-render/instances/1.21.11-fabric-0.20.1/logs/playtest-2026-12-27T08-03-55-115Z.log`
+- Real client (PlayerESP + Meteor) packet log:
+  `/tmp/opencode/pt-antiesp-meteor-render/instances/1.21.11-fabric-0.20.1/packets.jsonl`
+- Real client (PlayerESP only, no-render) report:
+  `/tmp/opencode/pt-antiesp-1.21.11-multi-report.json`
+- Earlier PlayerESP harness report: `/tmp/opencode/pt-antiesp-5-report.json`
+- Earlier 26.x reports: `/tmp/opencode/pt-26.1-report.json`,
+  `/tmp/opencode/pt-26.2-report.json`, `/tmp/opencode/pt-26.3-report.json`,
+  `/tmp/opencode/pt-render-26.4-report.json`,
+  `/tmp/opencode/pt-render-26.4.1-report.json`
+- Built Fabric jars: `build/libs/antiesp-1.0.0+<mc>.jar`
+- Built Paper jar: `paper-plugin/build/libs/antiesp-paper-1.0.0+1.21.11.jar`

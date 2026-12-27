@@ -3,7 +3,7 @@
   "id": "antiesp",
   "version": "${version}",
   "name": "AntiESP",
-  "description": "Spawns invisible decoy player NPCs around players to poison client-side ESP mods.",
+  "description": "Spawns invisible decoy players, mobs, items, blocks and storage to poison client-side ESP mods.",
   "authors": [
     "CoderSoft"
   ],

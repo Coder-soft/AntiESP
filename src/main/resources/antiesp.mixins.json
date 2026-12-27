@@ -5,7 +5,8 @@
   "mixins": [
     "EntityDataAccessors",
     "LivingEntityDataAccessors",
-    "AvatarDataAccessors"
+    "AvatarDataAccessors",
+    "ItemEntityDataAccessors"
   ],
   "injectors": {
     "defaultRequire": 1

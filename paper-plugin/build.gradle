@@ -1,0 +1,34 @@
+plugins {
+	id 'java'
+}
+
+group = 'org.codersoft.antiesp'
+version = '1.0.0+1.21.11'
+
+def leafServerDir = project.findProperty('leafServerDir') ?: '/home/codersoft/.mayowey/servers/leaf-1.21.11'
+
+base {
+	archivesName = 'antiesp-paper'
+}
+
+java {
+	sourceCompatibility = JavaVersion.VERSION_21
+	targetCompatibility = JavaVersion.VERSION_21
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.release = 21
+}
+
+dependencies {
+	compileOnly fileTree(dir: "${leafServerDir}/libraries", include: '**/*.jar')
+	compileOnly files("${leafServerDir}/versions/1.21.11/leaf-1.21.11.jar")
+}
+
+processResources {
+	def expandedVersion = project.version
+	inputs.property 'version', expandedVersion
+	filesMatching('plugin.yml') {
+		expand version: expandedVersion
+	}
+}

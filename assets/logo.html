@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="imgtl:size" content="appicon">
+  <meta name="imgtl:transparent" content="true">
+  <style>
+    html, body { background: transparent; }
+    .page { width: 100%; height: 100%; display: grid; place-items: center; }
+    svg { width: 100%; height: 100%; display: block; }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <svg viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
+      <!-- crimson tile -->
+      <rect width="512" height="512" rx="112" fill="#e11d48"/>
+
+      <!-- eye -->
+      <path d="M 96 256 Q 256 96 416 256 Q 256 416 96 256 Z" fill="#fff8f5"/>
+      <circle cx="256" cy="256" r="52" fill="#e11d48"/>
+
+      <!-- slash, cut through with a tile-coloured gap -->
+      <line x1="384" y1="128" x2="128" y2="384" stroke="#e11d48" stroke-width="48" stroke-linecap="butt"/>
+      <line x1="384" y1="128" x2="128" y2="384" stroke="#fff8f5" stroke-width="26" stroke-linecap="butt"/>
+    </svg>
+  </main>
+</body>
+</html>

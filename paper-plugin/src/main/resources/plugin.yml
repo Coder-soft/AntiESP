@@ -1,0 +1,19 @@
+name: AntiESP
+version: '${version}'
+main: org.codersoft.antiesp.paper.AntiEspPlugin
+api-version: '1.21'
+description: Floods client-side ESP mods with fake invisible player, mob, item, block and storage decoys.
+authors:
+  - CoderSoft
+commands:
+  antiesp:
+    description: Manage AntiESP decoys
+    usage: /antiesp <status|toggle|count|mobs|items|blocks|storage|radius|invisible|listed|feature|reload|respawn|clear>
+    permission: antiesp.use
+permissions:
+  antiesp.use:
+    description: Use /antiesp status
+    default: true
+  antiesp.admin:
+    description: Change AntiESP settings
+    default: op

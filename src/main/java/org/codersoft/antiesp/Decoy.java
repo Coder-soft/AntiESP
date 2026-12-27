@@ -37,23 +37,43 @@ import java.util.UUID;
  * outline path still renders it for ESP mods that force Entity#isCurrentlyGlowing.
  */
 public final class Decoy {
+	public static final class OrbitSpec {
+		final double baseRadius;
+		final double radiusAmp;
+		final double radiusFreq;
+		final double baseAngle;
+		final double angularSpeed;
+		final double baseHeight;
+		final double bobAmp;
+		final double bobFreq;
+		final double bobPhase;
+		final double phase;
+
+		OrbitSpec(double baseRadius, double radiusAmp, double radiusFreq, double baseAngle,
+				double angularSpeed, double baseHeight, double bobAmp, double bobFreq,
+				double bobPhase, double phase) {
+			this.baseRadius = baseRadius;
+			this.radiusAmp = radiusAmp;
+			this.radiusFreq = radiusFreq;
+			this.baseAngle = baseAngle;
+			this.angularSpeed = angularSpeed;
+			this.baseHeight = baseHeight;
+			this.bobAmp = bobAmp;
+			this.bobFreq = bobFreq;
+			this.bobPhase = bobPhase;
+			this.phase = phase;
+		}
+	}
+
 	public final int entityId;
 	public final UUID uuid;
 	public final String name;
 	public final GameProfile profile;
 	private final DummyEntity dummy;
-
-	// Orbit parameters (relative to the viewer)
-	private final double baseRadius;
-	private final double radiusAmp;
-	private final double radiusFreq;
-	private final double baseAngle;
-	private final double angularSpeed;
-	private final double baseHeight;
-	private final double bobAmp;
-	private final double bobFreq;
-	private final double bobPhase;
-	private final double phase;
+	private final OrbitSpec orbit;
+	private final double tangentOffset;
+	private final double heightOffset;
+	private final double radialOffset;
 
 	private Vec3 lastPos;
 	private int tickCounter;
@@ -65,33 +85,39 @@ public final class Decoy {
 	private final float basePitch;
 
 	public Decoy(ServerPlayer viewer, ServerLevel level, int entityId, Random random, AntiEspConfig config) {
+		this(viewer, level, entityId, random, config, createOrbit(random, config), 0.0, 0.0, 0.0);
+	}
+
+	public Decoy(ServerPlayer viewer, ServerLevel level, int entityId, Random random, AntiEspConfig config,
+			OrbitSpec orbit, double tangentOffset, double heightOffset, double radialOffset) {
 		this.entityId = entityId;
 		this.uuid = UUID.randomUUID();
-		this.name = DecoyManager.nextName(random);
+		this.name = DecoyManager.nextName(random, config);
 		this.profile = new GameProfile(this.uuid, this.name);
 		this.dummy = new DummyEntity(level, entityId);
+		this.orbit = orbit;
+		this.tangentOffset = tangentOffset;
+		this.heightOffset = heightOffset;
+		this.radialOffset = radialOffset;
 
-		double rMax = Math.max(config.minRadius, config.radius);
-		this.baseRadius = config.minRadius + random.nextDouble() * Math.max(0.0, rMax - config.minRadius);
-		this.radiusAmp = Math.min(2.5, Math.max(0.0, config.radius - this.baseRadius)) * random.nextDouble();
-		this.radiusFreq = 0.15 + random.nextDouble() * 0.45;
-		this.baseAngle = random.nextDouble() * Math.PI * 2.0;
-		double speed = config.orbitSpeed * (0.45 + random.nextDouble() * 1.1);
-		this.angularSpeed = (random.nextBoolean() ? 1.0 : -1.0) * speed;
-		this.baseHeight = 1.0 + random.nextDouble() * config.heightSpread;
-		this.bobAmp = 0.15 + random.nextDouble() * 0.65;
-		this.bobFreq = 0.6 + random.nextDouble() * 1.6;
-		this.bobPhase = random.nextDouble() * Math.PI * 2.0;
-		this.phase = random.nextDouble() * Math.PI * 2.0;
-		this.modelParts = (byte) (0x7f & (random.nextInt(128) | 0x40));
-		this.basePitch = (float) (random.nextGaussian() * 8.0);
-		this.crouching = random.nextInt(5) == 0;
+		int minParts = config.skinPartsMin;
+		int maxParts = Math.max(minParts, config.skinPartsMax);
+		int randomParts = maxParts > minParts ? minParts + random.nextInt(maxParts - minParts + 1) : minParts;
+		this.modelParts = (byte) ((randomParts | config.skinPartsRequiredMask) & 0x7f);
+		this.basePitch = (float) (random.nextGaussian() * config.pitchJitter);
+		this.crouching = random.nextDouble() < config.crouchChance;
 		this.tickCounter = 0;
-		this.nextActionTick = 20 + random.nextInt(100);
-		this.nextCrouchTick = 40 + random.nextInt(200);
+		this.nextActionTick = DecoyUtil.randomRangeInt(random, config.actionIntervalMinTicks, config.actionIntervalMaxTicks);
+		this.nextCrouchTick = DecoyUtil.randomRangeInt(random, config.crouchToggleMinTicks, config.crouchToggleMaxTicks);
 		this.lifetimeTicks = config.decoyLifetimeSeconds > 0
-				? (int) ((config.decoyLifetimeSeconds * 0.5 + random.nextDouble() * config.decoyLifetimeSeconds) * 20.0)
+				? (int) Math.min(Integer.MAX_VALUE, Math.max(20L,
+						(long) ((config.decoyLifetimeSeconds * 0.5 + random.nextDouble() * config.decoyLifetimeSeconds) * 20.0)))
 				: Integer.MAX_VALUE;
+
+		int latency = DecoyUtil.randomRangeInt(random, config.latencyMin, config.latencyMax);
+		net.minecraft.world.level.GameType gameType = random.nextDouble() < config.adventureChance
+				? net.minecraft.world.level.GameType.ADVENTURE
+				: net.minecraft.world.level.GameType.SURVIVAL;
 
 		// 1. Player info entry MUST arrive before AddEntity; otherwise the client drops
 		// the spawn ("Server attempted to add player prior to sending player info").
@@ -99,8 +125,8 @@ public final class Decoy {
 				this.uuid,
 				this.profile,
 				config.listed,
-				15 + random.nextInt(220),
-				random.nextInt(8) == 0 ? net.minecraft.world.level.GameType.ADVENTURE : net.minecraft.world.level.GameType.SURVIVAL,
+				latency,
+				gameType,
 				null,
 				random.nextBoolean(),
 				random.nextInt(1000),
@@ -119,7 +145,7 @@ public final class Decoy {
 
 		Vec3 pos = computePos(viewer);
 		float yaw = computeYaw(viewer, pos);
-		float pitch = computePitch(viewer, pos);
+		float pitch = computePitch(viewer, pos, config);
 		this.lastPos = pos;
 
 		// 2. Spawn as EntityType.PLAYER -> client creates RemotePlayer from the profile.
@@ -130,14 +156,63 @@ public final class Decoy {
 
 		// 3. Metadata: invisible (hidden to normal clients), full health, random skin
 		// parts/crouch. Full health and model parts defeat naive metadata filters.
-		viewer.connection.send(new ClientboundSetEntityDataPacket(this.entityId, buildMetadata(config, this.crouching, this.modelParts)));
+		viewer.connection.send(new ClientboundSetEntityDataPacket(this.entityId,
+				buildMetadata(config, this.crouching, this.modelParts)));
+	}
+
+	public static OrbitSpec createOrbit(Random random, AntiEspConfig config) {
+		double radius = chooseRadius(random, config);
+		double ampRoom = Math.max(0.0, config.radius - radius);
+		double radiusAmp = Math.min(config.orbitRadiusAmplitude, ampRoom) * random.nextDouble();
+		double radiusFreq = DecoyUtil.randomRange(random, config.orbitRadiusFrequencyMin, config.orbitRadiusFrequencyMax);
+		double baseAngle = random.nextDouble() * Math.PI * 2.0;
+		double speedFactor = 1.0 + (random.nextDouble() * 2.0 - 1.0) * config.orbitSpeedVariance;
+		double speed = config.orbitSpeed * Math.max(0.05, speedFactor);
+		double angularSpeed = (random.nextBoolean() ? 1.0 : -1.0) * speed;
+		double baseHeight = DecoyUtil.randomRange(random, config.minHeight, config.maxHeight);
+		double bobAmp = DecoyUtil.randomRange(random, config.bobAmplitudeMin, config.bobAmplitudeMax);
+		double bobFreq = DecoyUtil.randomRange(random, config.bobFrequencyMin, config.bobFrequencyMax);
+		double bobPhase = random.nextDouble() * Math.PI * 2.0;
+		double phase = random.nextDouble() * Math.PI * 2.0;
+		return new OrbitSpec(radius, radiusAmp, radiusFreq, baseAngle, angularSpeed, baseHeight,
+				bobAmp, bobFreq, bobPhase, phase);
+	}
+
+	private static double chooseRadius(Random random, AntiEspConfig config) {
+		double min = Math.min(config.minRadius, config.radius);
+		double nearEnd = Math.max(min, Math.min(config.nearRadius, config.radius));
+		double farStart = Math.max(nearEnd, Math.min(config.farRadius, config.radius));
+		double wNear = Math.max(0.0, config.nearWeight);
+		double wMid = Math.max(0.0, config.midWeight);
+		double wFar = Math.max(0.0, config.farWeight);
+		double total = wNear + wMid + wFar;
+		if (total <= 0.0) {
+			return DecoyUtil.randomRange(random, min, config.radius);
+		}
+		double pick = random.nextDouble() * total;
+		double lo;
+		double hi;
+		if (pick < wNear) {
+			lo = min;
+			hi = nearEnd;
+		} else if (pick < wNear + wMid) {
+			lo = nearEnd;
+			hi = farStart;
+		} else {
+			lo = farStart;
+			hi = config.radius;
+		}
+		if (hi <= lo) {
+			return DecoyUtil.randomRange(random, min, config.radius);
+		}
+		return lo + random.nextDouble() * (hi - lo);
 	}
 
 	private static List<SynchedEntityData.DataValue<?>> buildMetadata(AntiEspConfig config, boolean crouching, byte modelParts) {
 		List<SynchedEntityData.DataValue<?>> data = new ArrayList<>(3);
 		byte flags = buildFlags(config.invisible, crouching);
 		data.add(SynchedEntityData.DataValue.create(EntityDataAccessors.antiesp$sharedFlags(), flags));
-		data.add(SynchedEntityData.DataValue.create(LivingEntityDataAccessors.antiesp$health(), 20.0F));
+		data.add(SynchedEntityData.DataValue.create(LivingEntityDataAccessors.antiesp$health(), config.playerHealth));
 		data.add(SynchedEntityData.DataValue.create(AvatarDataAccessors.antiesp$modelCustomisation(), modelParts));
 		return data;
 	}
@@ -171,7 +246,7 @@ public final class Decoy {
 		Vec3 pos = computePos(viewer);
 		Vec3 delta = pos.subtract(this.lastPos).scale(1.0 / config.updateIntervalTicks);
 		float yaw = computeYaw(viewer, pos);
-		float pitch = computePitch(viewer, pos);
+		float pitch = computePitch(viewer, pos, config);
 
 		Compat.sendPositionSync(viewer, this.entityId, pos, delta, yaw, pitch);
 		viewer.connection.send(new ClientboundRotateHeadPacket(this.dummy, Mth.packDegrees(yaw)));
@@ -179,25 +254,31 @@ public final class Decoy {
 
 		if (this.tickCounter >= this.nextCrouchTick) {
 			this.crouching = !this.crouching;
-			this.nextCrouchTick = this.tickCounter + 60 + random.nextInt(240);
+			this.nextCrouchTick = this.tickCounter + DecoyUtil.randomRangeInt(random,
+					config.crouchToggleMinTicks, config.crouchToggleMaxTicks);
 			byte flags = buildFlags(config.invisible, this.crouching);
 			viewer.connection.send(new ClientboundSetEntityDataPacket(this.entityId,
 					List.of(SynchedEntityData.DataValue.create(EntityDataAccessors.antiesp$sharedFlags(), flags))));
 		}
 
 		if (this.tickCounter >= this.nextActionTick) {
-			this.nextActionTick = this.tickCounter + 40 + random.nextInt(200);
-			Compat.sendSwing(viewer, this.dummy, random.nextInt(4) == 0);
+			this.nextActionTick = this.tickCounter + DecoyUtil.randomRangeInt(random,
+					config.actionIntervalMinTicks, config.actionIntervalMaxTicks);
+			Compat.sendSwing(viewer, this.dummy, random.nextDouble() < config.offhandSwingChance);
 		}
 	}
 
 	private Vec3 computePos(ServerPlayer viewer) {
 		double t = this.tickCounter / 20.0;
-		double angle = this.baseAngle + this.angularSpeed * t;
-		double radius = this.baseRadius + this.radiusAmp * Math.sin(t * this.radiusFreq + this.phase);
-		double x = viewer.getX() + Math.cos(angle) * radius;
-		double z = viewer.getZ() + Math.sin(angle) * radius;
-		double y = viewer.getY() + this.baseHeight + this.bobAmp * Math.sin(t * this.bobFreq + this.bobPhase);
+		double angle = this.orbit.baseAngle + this.orbit.angularSpeed * t;
+		double radius = this.orbit.baseRadius + this.radialOffset
+				+ this.orbit.radiusAmp * Math.sin(t * this.orbit.radiusFreq + this.orbit.phase);
+		double radialX = Math.cos(angle);
+		double radialZ = Math.sin(angle);
+		double x = viewer.getX() + radialX * radius + (-radialZ) * this.tangentOffset;
+		double z = viewer.getZ() + radialZ * radius + radialX * this.tangentOffset;
+		double y = viewer.getY() + this.orbit.baseHeight + this.heightOffset
+				+ this.orbit.bobAmp * Math.sin(t * this.orbit.bobFreq + this.orbit.bobPhase);
 		return new Vec3(x, y, z);
 	}
 
@@ -207,13 +288,14 @@ public final class Decoy {
 		return (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
 	}
 
-	private float computePitch(ServerPlayer viewer, Vec3 pos) {
+	private float computePitch(ServerPlayer viewer, Vec3 pos, AntiEspConfig config) {
 		double dx = viewer.getX() - pos.x;
 		double dz = viewer.getZ() - pos.z;
 		double dy = viewer.getEyeY() - (pos.y + 1.62);
 		double horizontal = Math.sqrt(dx * dx + dz * dz);
 		float lookPitch = (float) Math.toDegrees(Math.atan2(-dy, Math.max(0.001, horizontal)));
-		return Math.max(-60.0F, Math.min(60.0F, lookPitch + this.basePitch));
+		float pitch = lookPitch + this.basePitch;
+		return Math.max(config.pitchMin, Math.min(config.pitchMax, pitch));
 	}
 
 	public void remove(ServerPlayer viewer) {
