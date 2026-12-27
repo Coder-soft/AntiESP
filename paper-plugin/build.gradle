@@ -5,7 +5,9 @@ plugins {
 group = 'org.codersoft.antiesp'
 version = '1.0.0+1.21.11'
 
-def leafServerDir = project.findProperty('leafServerDir') ?: '/home/codersoft/.mayowey/servers/leaf-1.21.11'
+def leafServerDir = project.findProperty('leafServerDir')
+		?: System.getenv('LEAF_SERVER_DIR')
+		?: "${rootDir}/../leaf-1.21.11"
 
 base {
 	archivesName = 'antiesp-paper'

@@ -319,10 +319,13 @@ Java 21 and has no external plugin dependencies.
 ```bash
 cd paper-plugin
 JAVA_HOME=/usr/lib/jvm/java-25-openjdk PATH=/usr/lib/jvm/java-25-openjdk/bin:$PATH \
-  ../gradlew build
+  ../gradlew build -PleafServerDir=/path/to/leaf-1.21.11-server
 ```
 
-Output: `paper-plugin/build/libs/antiesp-paper-1.0.0+1.21.11.jar`. Copy it to the
+`leafServerDir` (or the `LEAF_SERVER_DIR` environment variable) must point to a
+Leaf/Paper 1.21.11 server directory containing `libraries/` and
+`versions/1.21.11/leaf-1.21.11.jar`. Output:
+`paper-plugin/build/libs/antiesp-paper-1.0.0+1.21.11.jar`. Copy it to the
 server's `plugins/` directory and restart; config is written to
 `plugins/AntiESP/antiesp.json`.
 
@@ -333,15 +336,32 @@ throw `NoSuchFieldError` when spawning storage decoys.
 
 ## Verification
 
-The repository was verified with:
+The repository was runtime-verified with:
 
-- full Fabric builds for `1.21.11`, `26.1`, `26.1.1`, `26.1.2`, `26.2`, `26.3`,
-  `26.4`, `26.4.1`;
-- a Paper/Leaf 1.21.11 server with the plugin;
+- full Fabric builds and runtime feature tests for `1.21.11`, `26.1`, `26.1.1`,
+  `26.1.2`, `26.2`, `26.3`, `26.4`, `26.4.1` — a 49-command suite covering
+  every command and all five decoy categories passed with exact chat assertions,
+  packet-count checks, config checks and zero server-log errors on every
+  version;
+- a Paper/Leaf 1.21.11 server with the plugin, running the same 49-command suite
+  against a real Fabric client (all 49 chat replies matched, storage `Items` NBT
+  observed, no server errors);
 - a real 1.21.11 Fabric client running **PlayerESP + Meteor Client** against the
-  Leaf server, with all five decoy categories active;
+  Leaf server with the default 112 decoys;
+- config sanitization/reload tests (malformed JSON, out-of-range clamping, type
+  mismatch, partial-config merge) on Fabric 1.21.11 and Paper/Leaf 1.21.11;
+- lifetime/resend/restore churn tests (2 s lifetimes, 10-tick resends, clear and
+  re-enable) on Fabric 1.21.11, Fabric 26.4.1 and Paper/Leaf 1.21.11;
+- default-config smoke tests on all eight Fabric versions, each reaching the
+  exact `active=112` status (`48/16/12/24/12`);
 - protocol packet capture confirming player/mob/item spawns, block updates,
-  block-entity data with loot NBT, and block restoration on disconnect.
+  block-entity data with loot NBT on full-schema versions, and block restoration
+  on clear/disconnect.
+
+Note: `playtestmc` captures summarized packet payloads for `26.2`+, so spawn
+entity types and storage NBT are decoded and asserted on `1.21.11`/`26.1` and
+the Paper/Leaf run; `26.2`–`26.4.1` are verified via exact status chat, packet
+counts, config checks and server logs.
 
 See [TESTING.md](TESTING.md) for the exact setup, commands, captured evidence and
-results, including the earlier 26.x runtime smoke tests.
+per-version results.

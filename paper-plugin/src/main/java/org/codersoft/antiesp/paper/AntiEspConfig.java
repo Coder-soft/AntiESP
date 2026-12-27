@@ -194,6 +194,9 @@ public final class AntiEspConfig {
 	public int fakeStorageResendTicks = 100;
 	public int fakeStorageLifetimeSeconds = 0;
 
+	public AntiEspConfig() {
+	}
+
 	public AntiEspConfig(Path path) {
 		this.path = path;
 	}
