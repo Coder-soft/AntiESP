@@ -90,6 +90,8 @@ public final class AntiEspConfig {
 	public int updateIntervalTicks = 2;
 	public double orbitSpeed = 0.45;
 	public double orbitSpeedVariance = 0.55;
+	public double stationaryChance = 0.35;
+	public double stationaryDriftRadius = 0.75;
 	public double orbitRadiusAmplitude = 2.5;
 	public double orbitRadiusFrequencyMin = 0.15;
 	public double orbitRadiusFrequencyMax = 0.60;
@@ -247,6 +249,8 @@ public final class AntiEspConfig {
 		updateIntervalTicks = clampInt(updateIntervalTicks, 1, 200);
 		orbitSpeed = clampDouble(orbitSpeed, 0.0, 3.0);
 		orbitSpeedVariance = clampDouble(orbitSpeedVariance, 0.0, 0.95);
+		stationaryChance = clampDouble(stationaryChance, 0.0, 1.0);
+		stationaryDriftRadius = clampDouble(stationaryDriftRadius, 0.0, 16.0);
 		orbitRadiusAmplitude = clampDouble(orbitRadiusAmplitude, 0.0, 32.0);
 		orbitRadiusFrequencyMin = clampDouble(orbitRadiusFrequencyMin, 0.0, 10.0);
 		orbitRadiusFrequencyMax = clampDouble(orbitRadiusFrequencyMax, orbitRadiusFrequencyMin, 10.0);

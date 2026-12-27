@@ -186,6 +186,13 @@ public final class Decoy {
 		double bobFreq = DecoyUtil.randomRange(random, config.bobFrequencyMin, config.bobFrequencyMax);
 		double bobPhase = random.nextDouble() * Math.PI * 2.0;
 		double phase = random.nextDouble() * Math.PI * 2.0;
+		if (config.stationaryChance > 0.0 && random.nextDouble() < config.stationaryChance) {
+			// Stationary decoys stay near their spawn spot: no orbit, only a small
+			// optional radial drift (bounded by stationaryDriftRadius) and a reduced bob.
+			angularSpeed = 0.0;
+			radiusAmp = Math.min(ampRoom, config.stationaryDriftRadius * random.nextDouble());
+			bobAmp = Math.min(config.bobAmplitudeMax, config.stationaryDriftRadius * 0.5) * random.nextDouble();
+		}
 		return new OrbitSpec(radius, radiusAmp, radiusFreq, baseAngle, angularSpeed, baseHeight,
 				bobAmp, bobFreq, bobPhase, phase);
 	}

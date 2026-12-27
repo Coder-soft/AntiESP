@@ -92,7 +92,7 @@ checks and server-log checks. Full payload checks (spawn types and storage
   gamerule names; the spawn radius gamerule is `respawn_radius`). The player
   then spawns at `(-8.5, 66.0, 28.5)` on solid ground with enclosed blocks for
   buried item decoys.
-- Default config is generated and verified (`119` keys), then reloaded with the
+- Default config is generated and verified (`121` keys), then reloaded with the
   same reduced `8/4/2/3/2` config before the client joins.
 - Real 1.21.11 Fabric client (`playtestmc --no-render`) runs the same 49-command
   suite with packet capture.
@@ -169,7 +169,7 @@ client join). Both targets passed every step:
    `fakeMobsPerPlayer=5`, `fakeItemsPerPlayer=0`, `fakeBlocksEnabled=false`,
    `mobResendTicks=40`, `decoyLifetimeSeconds=7`), unspecified keys remain at
    defaults (`decoysPerPlayer=48`, `fakeBlocksPerPlayer=24`,
-   `fakeStoragePerPlayer=12`, `fakeMobsEnabled=true`), config has `119` keys.
+   `fakeStoragePerPlayer=12`, `fakeMobsEnabled=true`), config has `121` keys.
 6. **No fatal lines** (`NoSuchFieldError`, `NoClassDefFoundError`, `FATAL`, etc.).
 
 Result: `fabric-1.21.11` PASS, `paper-leaf-1.21.11` PASS.
@@ -226,7 +226,7 @@ Verifies the generated default config values and that the default
 - `26.4`/`26.4.1` run under Xvfb rendering; others use `--no-render`.
 
 All eight versions passed (`ok=true`, `chat_match=true`,
-`default_config_match=true`, `119` config keys, zero server-log errors):
+`default_config_match=true`, `121` config keys, zero server-log errors):
 
 | Minecraft | Client | `spawn_entity` | `player_info` | `block_change` | `tile_entity_data` | `entity_destroy` | Storage NBT | Time |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -297,6 +297,28 @@ HARNESS_FINAL_OFF esp=false total=24 remote=24 invisible=24 glowing=0 red=0 heal
 All 24 decoys were client-side `RemotePlayer` instances, invisible, alive, and
 became glowing/red only while PlayerESP was enabled.
 
+### Stationary player-decoy variance (Paper/Leaf 1.21.11)
+
+Verified on the rebuilt Paper jar with the default config (`121` keys,
+`stationaryChance=0.35`, `stationaryDriftRadius=0.75`). A real 1.21.11 Fabric
+client joined the live Leaf server for 22 s and its captured packets were
+analyzed per player-decoy entity:
+
+- `49` player-decoy spawns tracked (`type=155`).
+- `23` stayed within a `1.16`-block extent of their spawn point (most within
+  `0.2-0.95` blocks), confirming the stationary branch.
+- `26` moved normally, with movement extents from `7.22` to `42.18` blocks
+  (median `30.08`).
+- Config sanitization via `antiesp reload`: `stationaryChance=5.0` clamped to
+  `1.0`, `stationaryDriftRadius=-3.0` clamped to `0.0`.
+
+Raw evidence: `/home/codersoft/antiesp-verify/report-stationary.json` and
+`/home/codersoft/antiesp-verify/pt-stationary/`.
+
+The rebuilt Fabric `1.21.11` jar was also re-run through the full 49-command
+matrix suite: `49/49` exact chat, `121` config keys, `ok=true`, zero server-log
+errors. All eight Fabric version jars compiled successfully after the change.
+
 ### Earlier 26.x server smoke tests
 
 Each version's dedicated Fabric server started with its versioned jar, logged
@@ -322,5 +344,7 @@ path and were covered by the full runtime matrix above.
   results `/home/codersoft/antiesp-verify/churn-results.json`
 - Defaults smoke tests: `/home/codersoft/antiesp-verify/run-defaults-smoke.py`,
   results `/home/codersoft/antiesp-verify/defaults-results.json`
+- Stationary-decoy packet capture: `/home/codersoft/antiesp-verify/pt-stationary/`,
+  report `/home/codersoft/antiesp-verify/report-stationary.json`
 - Built Fabric jars: `build/libs/antiesp-1.0.0+<mc>.jar`
 - Built Paper jar: `paper-plugin/build/libs/antiesp-paper-1.0.0+1.21.11.jar`

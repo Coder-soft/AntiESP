@@ -126,6 +126,8 @@ values are clamped and the sanitized file is written back.
 | `updateIntervalTicks` | `2` | Position/rotation update interval. |
 | `orbitSpeed` | `0.45` | Base angular orbit speed. |
 | `orbitSpeedVariance` | `0.55` | Per-decoy speed variation (0-0.95). |
+| `stationaryChance` | `0.35` | Chance a player decoy spawns stationary instead of orbiting. |
+| `stationaryDriftRadius` | `0.75` | Maximum drift radius (blocks) for stationary decoys; `0` = completely fixed. |
 | `orbitRadiusAmplitude` | `2.5` | Radial oscillation amplitude. |
 | `orbitRadiusFrequencyMin` | `0.15` | Minimum radial oscillation frequency. |
 | `orbitRadiusFrequencyMax` | `0.60` | Maximum radial oscillation frequency. |
