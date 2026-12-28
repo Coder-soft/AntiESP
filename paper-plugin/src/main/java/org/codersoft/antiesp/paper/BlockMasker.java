@@ -14,6 +14,7 @@ import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundAnimatePacket;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkPacketData;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
@@ -27,6 +28,7 @@ import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPassengersPacket;
 import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
+import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
@@ -170,6 +172,9 @@ public final class BlockMasker {
 			return packet;
 		}
 		try {
+			if (packet instanceof ClientboundBundlePacket bundle) {
+				return processBundle(player, context, bundle, current);
+			}
 			if (packet instanceof ClientboundBlockEntityDataPacket blockEntity) {
 				if (config.hideRealStorage && current.hiddenStorageBeTypes.contains(blockEntity.getType())) {
 					if (!config.visibilityAwareMasking) {
@@ -207,6 +212,31 @@ public final class BlockMasker {
 			logMaskError(t);
 		}
 		return packet;
+	}
+
+	@SuppressWarnings({"unchecked", "rawtypes"})
+	private static Packet<?> processBundle(ServerPlayer player, LevelContext context,
+			ClientboundBundlePacket bundle, Plan current) {
+		List<Packet<? super ClientGamePacketListener>> kept = new ArrayList<>();
+		boolean changed = false;
+		for (Packet<? super ClientGamePacketListener> sub : bundle.subPackets()) {
+			Packet<?> processed = process(player, context, sub);
+			if (processed == null) {
+				changed = true;
+				continue;
+			}
+			if (processed != sub) {
+				changed = true;
+			}
+			kept.add((Packet<? super ClientGamePacketListener>) processed);
+		}
+		if (!changed) {
+			return bundle;
+		}
+		if (kept.isEmpty()) {
+			return null;
+		}
+		return new ClientboundBundlePacket((Iterable) kept);
 	}
 
 	private static Packet<?> maskChunkPacket(ServerPlayer player, LevelContext context,
