@@ -40,7 +40,7 @@ public final class FakeItem {
 	}
 
 	private void sendSpawn(ServerPlayer viewer) {
-		viewer.connection.send(new ClientboundAddEntityPacket(
+		DecoyPackets.send(viewer, new ClientboundAddEntityPacket(
 				this.entityId, this.uuid, this.pos.x, this.pos.y, this.pos.z,
 				0.0F, 0.0F, this.type, 0, Vec3.ZERO, 0.0
 		));
@@ -48,7 +48,7 @@ public final class FakeItem {
 				SynchedEntityData.DataValue.create(EntityDataAccessors.antiesp$sharedFlags(), (byte) 0),
 				SynchedEntityData.DataValue.create(ItemEntityDataAccessors.antiesp$item(), this.stack)
 		);
-		viewer.connection.send(new ClientboundSetEntityDataPacket(this.entityId, data));
+		DecoyPackets.send(viewer, new ClientboundSetEntityDataPacket(this.entityId, data));
 	}
 
 	public boolean isExpired() {
@@ -58,7 +58,7 @@ public final class FakeItem {
 	public void tick(ServerPlayer viewer, AntiEspConfig config) {
 		this.tickCounter++;
 		if (config.fakeItemResendTicks > 0 && this.tickCounter % config.fakeItemResendTicks == 0) {
-			viewer.connection.send(new ClientboundRemoveEntitiesPacket(this.entityId));
+			DecoyPackets.send(viewer, new ClientboundRemoveEntitiesPacket(this.entityId));
 			sendSpawn(viewer);
 		}
 	}
@@ -67,6 +67,6 @@ public final class FakeItem {
 		if (viewer.hasDisconnected()) {
 			return;
 		}
-		viewer.connection.send(new ClientboundRemoveEntitiesPacket(this.entityId));
+		DecoyPackets.send(viewer, new ClientboundRemoveEntitiesPacket(this.entityId));
 	}
 }

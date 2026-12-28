@@ -1,47 +1,91 @@
 package org.codersoft.antiesp;
 
+import com.mojang.datafixers.util.Pair;
 import io.netty.buffer.Unpooled;
+import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundAnimatePacket;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkPacketData;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
+import net.minecraft.network.protocol.game.ClientboundMoveEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
+import net.minecraft.network.protocol.game.ClientboundRotateHeadPacket;
 import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
+import net.minecraft.network.protocol.game.ClientboundSetEntityLinkPacket;
+import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
+import net.minecraft.network.protocol.game.ClientboundSetPassengersPacket;
+import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
+import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 import org.codersoft.antiesp.mixin.BlockEntityInfoAccessor;
 import org.codersoft.antiesp.mixin.LevelChunkPacketDataAccessor;
 import org.codersoft.antiesp.mixin.SectionBlocksUpdatePacketAccessor;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.Predicate;
 
 /**
- * Masks real ores and storage blocks/block entities out of clientbound packets
- * while letting marked decoy packets pass through unchanged.
+ * Masks real ores, storage blocks/block entities and real entities out of
+ * clientbound packets while letting marked decoy packets pass through unchanged.
+ *
+ * When visibility-aware masking is enabled, chunks are initially masked and a
+ * server-thread pass reveals occluded targets once they actually enter the
+ * player's line of sight (and hides them again when they become occluded).
  */
 public final class BlockMasker {
 	private static final ThreadLocal<Boolean> BYPASS = ThreadLocal.withInitial(() -> Boolean.FALSE);
 	private static volatile Plan plan = Plan.empty(new AntiEspConfig());
 	private static volatile long lastErrorLog;
+
+	private static final Map<ResourceKey<Level>, LevelIndex> LEVELS = new ConcurrentHashMap<>();
+	private static final Map<UUID, ViewerState> VIEWERS = new ConcurrentHashMap<>();
+	private static final Field MOVE_ENTITY_ID = findField(ClientboundMoveEntityPacket.class, "entityId");
+	private static final Field ROTATE_HEAD_ENTITY_ID = findField(ClientboundRotateHeadPacket.class, "entityId");
+	private static long tickCounter;
 
 	private BlockMasker() {
 	}
@@ -53,6 +97,30 @@ public final class BlockMasker {
 			AntiEsp.LOGGER.warn("AntiESP: could not build block mask plan yet", t);
 			plan = Plan.empty(config == null ? new AntiEspConfig() : config);
 		}
+		resetVisibilityState();
+	}
+
+	static void resetVisibilityState() {
+		LEVELS.clear();
+		for (ViewerState viewer : VIEWERS.values()) {
+			viewer.resetBlocks();
+		}
+	}
+
+	public static void onChunkUnload(ResourceKey<Level> dimension, int chunkX, int chunkZ) {
+		LevelIndex index = LEVELS.get(dimension);
+		if (index == null) {
+			return;
+		}
+		index.chunks.remove(chunkKey(chunkX, chunkZ));
+	}
+
+	static boolean isHiddenBlock(BlockState state) {
+		Plan current = plan;
+		if (current == null || current.config == null || !current.config.enabled || state == null) {
+			return false;
+		}
+		return isHiddenState(current, state);
 	}
 
 	public static boolean isBypassing() {
@@ -69,6 +137,17 @@ public final class BlockMasker {
 		return previous;
 	}
 
+	public static void onDisconnect(ServerPlayer player) {
+		if (player != null) {
+			VIEWERS.remove(player.getUUID());
+		}
+	}
+
+	public static void onServerStopping() {
+		LEVELS.clear();
+		VIEWERS.clear();
+	}
+
 	public static Packet<?> process(ServerPlayer player, Packet<?> packet) {
 		if (packet == null) {
 			return null;
@@ -81,42 +160,52 @@ public final class BlockMasker {
 			return packet;
 		}
 		AntiEspConfig config = current.config;
-		if (!config.enabled || (!config.hideRealOres && !config.hideRealStorage)) {
+		if (!config.enabled || (!config.hideRealOres && !config.hideRealStorage && !config.visibilityEntityCulling)) {
 			return packet;
 		}
 		try {
 			if (packet instanceof ClientboundBlockEntityDataPacket blockEntity) {
 				if (config.hideRealStorage && current.hiddenStorageBeTypes.contains(blockEntity.getType())) {
+					if (!config.visibilityAwareMasking) {
+						return null;
+					}
+					if (player != null) {
+						ViewerState viewer = VIEWERS.get(player.getUUID());
+						if (viewer != null && viewer.isRevealed(blockEntity.getPos())) {
+							return packet;
+						}
+					}
 					return null;
 				}
 				return packet;
 			}
 			Level level = player == null ? null : player.level();
-			if (level == null) {
-				return packet;
-			}
-			if (packet instanceof ClientboundLevelChunkWithLightPacket chunk) {
-				LevelContext context = LevelContext.of(level);
-				return context == null ? packet : maskChunkPacket(context, chunk, current);
-			}
-			if (packet instanceof ClientboundBlockUpdatePacket update) {
-				LevelContext context = LevelContext.of(level);
-				if (context == null) {
+			if (level != null) {
+				if (packet instanceof ClientboundLevelChunkWithLightPacket chunk) {
+					LevelContext context = LevelContext.of(level);
+					return context == null ? packet : maskChunkPacket(player, context, chunk, current);
+				}
+				if (packet instanceof ClientboundBlockUpdatePacket update) {
+					LevelContext context = LevelContext.of(level);
+					if (context == null) {
+						return packet;
+					}
+					return processBlockUpdate(player, context, update, current);
+				}
+				if (packet instanceof ClientboundSectionBlocksUpdatePacket section) {
+					LevelContext context = LevelContext.of(level);
+					if (context == null) {
+						return packet;
+					}
+					processSectionPacket(player, context, section, current);
 					return packet;
 				}
-				BlockState replacement = maskState(current, context, update.getPos().getY(), update.getBlockState());
-				if (replacement != null && replacement != update.getBlockState()) {
-					return new ClientboundBlockUpdatePacket(update.getPos(), replacement);
-				}
-				return packet;
 			}
-			if (packet instanceof ClientboundSectionBlocksUpdatePacket section) {
-				LevelContext context = LevelContext.of(level);
-				if (context == null) {
-					return packet;
+			if (config.visibilityEntityCulling && player != null) {
+				Packet<?> result = processEntityPacket(player, packet, current);
+				if (result != packet) {
+					return result;
 				}
-				maskSectionPacket(current, context, section);
-				return packet;
 			}
 		} catch (Throwable t) {
 			logMaskError(t);
@@ -124,29 +213,50 @@ public final class BlockMasker {
 		return packet;
 	}
 
-	private static Packet<?> maskChunkPacket(LevelContext context, ClientboundLevelChunkWithLightPacket packet, Plan current) {
+	private static Packet<?> maskChunkPacket(ServerPlayer player, LevelContext context,
+			ClientboundLevelChunkWithLightPacket packet, Plan current) {
 		AntiEspConfig config = current.config;
 		boolean maskOres = config.hideRealOres && !current.oreFillers.isEmpty();
 		boolean maskStorage = config.hideRealStorage && config.storageMaskBlockStates && !current.hiddenStorageBlocks.isEmpty();
+		boolean collectStorage = config.hideRealStorage
+				&& (!current.hiddenStorageBlocks.isEmpty() || !current.hiddenStorageBeTypes.isEmpty());
 		boolean filterBe = config.hideRealStorage && !current.hiddenStorageBeTypes.isEmpty();
-		if (!maskOres && !maskStorage && !filterBe) {
+		if (!maskOres && !maskStorage && !collectStorage) {
 			return packet;
 		}
 		ClientboundLevelChunkPacketData data = Compat.chunkData(packet);
 		if (data == null) {
 			return packet;
 		}
-		if (maskOres || maskStorage) {
-			rewriteChunkBuffer(context, data, current, maskOres, maskStorage);
+		boolean visibility = config.visibilityAwareMasking;
+		int chunkX = 0;
+		int chunkZ = 0;
+		if (visibility) {
+			chunkX = Compat.chunkX(packet);
+			chunkZ = Compat.chunkZ(packet);
+		}
+		List<Long> hiddenPositions = visibility ? new ArrayList<>() : null;
+		if ((maskOres || maskStorage || collectStorage) && data != null) {
+			rewriteChunkBuffer(context, data, current, maskOres, maskStorage, collectStorage,
+					visibility, chunkX, chunkZ, hiddenPositions);
 		}
 		if (filterBe) {
 			filterBlockEntities(data, current);
+		}
+		if (visibility && hiddenPositions != null && !hiddenPositions.isEmpty()) {
+			enqueueChunkRegistration(context.dimension, chunkX, chunkZ, hiddenPositions);
+		}
+		if (visibility && player != null) {
+			ViewerState viewer = viewer(player.getUUID());
+			viewer.clearRevealedInChunk(chunkX, chunkZ);
+			viewer.markDirty();
 		}
 		return packet;
 	}
 
 	private static void rewriteChunkBuffer(LevelContext context, ClientboundLevelChunkPacketData data, Plan current,
-			boolean maskOres, boolean maskStorage) {
+			boolean maskOres, boolean maskStorage, boolean collectStorage,
+			boolean visibility, int chunkX, int chunkZ, List<Long> hiddenPositions) {
 		LevelChunkPacketDataAccessor accessor = (LevelChunkPacketDataAccessor) (Object) data;
 		byte[] oldBuffer = accessor.antiesp$getBuffer();
 		if (oldBuffer == null || oldBuffer.length == 0) {
@@ -163,7 +273,10 @@ public final class BlockMasker {
 				if (maskOres && current.oreFillers.containsKey(block)) {
 					return true;
 				}
-				return maskStorage && current.hiddenStorageBlocks.contains(block);
+				if (collectStorage && current.hiddenStorageBlocks.contains(block)) {
+					return true;
+				}
+				return false;
 			};
 			for (int sectionIndex = 0; sectionIndex < context.sectionsCount; sectionIndex++) {
 				int start = in.readerIndex();
@@ -180,7 +293,24 @@ public final class BlockMasker {
 					for (int z = 0; z < 16; z++) {
 						for (int x = 0; x < 16; x++) {
 							BlockState state = section.getBlockState(x, y, z);
-							BlockState replacement = maskState(current, context, baseY + y, state, maskOres, maskStorage);
+							Block block = state.getBlock();
+							boolean hiddenOre = maskOres && current.oreFillers.containsKey(block);
+							boolean hiddenStorage = collectStorage && current.hiddenStorageBlocks.contains(block);
+							if (!hiddenOre && !hiddenStorage) {
+								continue;
+							}
+							if (visibility && hiddenPositions != null) {
+								hiddenPositions.add(BlockPos.asLong(
+										(chunkX << 4) + x, baseY + y, (chunkZ << 4) + z));
+							}
+							BlockState replacement = null;
+							if (hiddenOre) {
+								replacement = current.oreFillers.get(block);
+							} else if (maskStorage) {
+								replacement = current.storageFillerOverride != null
+										? current.storageFillerOverride
+										: autoStorageFiller(context, baseY + y);
+							}
 							if (replacement != null) {
 								section.setBlockState(x, y, z, replacement);
 								sectionChanged = true;
@@ -242,11 +372,36 @@ public final class BlockMasker {
 		}
 	}
 
-	private static void maskSectionPacket(Plan current, LevelContext context, ClientboundSectionBlocksUpdatePacket packet) {
+	private static Packet<?> processBlockUpdate(ServerPlayer player, LevelContext context,
+			ClientboundBlockUpdatePacket update, Plan current) {
+		AntiEspConfig config = current.config;
+		BlockPos pos = update.getPos();
+		BlockState state = update.getBlockState();
+		boolean maskOres = config.hideRealOres && !current.oreFillers.isEmpty();
+		boolean maskStorage = config.hideRealStorage && config.storageMaskBlockStates && !current.hiddenStorageBlocks.isEmpty();
+		BlockState replacement = maskState(current, context, pos.getY(), state, maskOres, maskStorage);
+		boolean visibility = config.visibilityAwareMasking;
+		if (visibility) {
+			LevelIndex index = levelIndex(context.dimension);
+			index.changeEvents.add(pos.asLong());
+			if (player != null) {
+				ViewerState viewer = viewer(player.getUUID());
+				viewer.removeRevealed(pos);
+				viewer.markDirty();
+			}
+		}
+		if (replacement != null && replacement != state) {
+			return new ClientboundBlockUpdatePacket(pos, replacement);
+		}
+		return update;
+	}
+
+	private static void processSectionPacket(ServerPlayer player, LevelContext context,
+			ClientboundSectionBlocksUpdatePacket packet, Plan current) {
 		AntiEspConfig config = current.config;
 		boolean maskOres = config.hideRealOres && !current.oreFillers.isEmpty();
 		boolean maskStorage = config.hideRealStorage && config.storageMaskBlockStates && !current.hiddenStorageBlocks.isEmpty();
-		if (!maskOres && !maskStorage) {
+		if (!maskOres && !maskStorage && !config.visibilityAwareMasking) {
 			return;
 		}
 		try {
@@ -258,12 +413,25 @@ public final class BlockMasker {
 				if (sectionPos == null || positions == null || states == null) {
 					return;
 				}
+				boolean visibility = config.visibilityAwareMasking;
+				LevelIndex index = visibility ? levelIndex(context.dimension) : null;
+				ViewerState viewer = visibility && player != null ? viewer(player.getUUID()) : null;
 				for (int i = 0; i < states.length; i++) {
 					BlockState state = states[i];
 					if (state == null) {
 						continue;
 					}
+					int x = sectionPos.relativeToBlockX(positions[i]);
 					int y = sectionPos.relativeToBlockY(positions[i]);
+					int z = sectionPos.relativeToBlockZ(positions[i]);
+					if (visibility) {
+						BlockPos pos = new BlockPos(x, y, z);
+						index.changeEvents.add(pos.asLong());
+						if (viewer != null) {
+							viewer.removeRevealed(pos);
+							viewer.markDirty();
+						}
+					}
 					BlockState replacement = maskState(current, context, y, state, maskOres, maskStorage);
 					if (replacement != null) {
 						states[i] = replacement;
@@ -341,6 +509,795 @@ public final class BlockMasker {
 		}
 	}
 
+	// ---------------------------------------------------------------------
+	// Entity visibility culling
+	// ---------------------------------------------------------------------
+
+	private static Packet<?> processEntityPacket(ServerPlayer player, Packet<?> packet, Plan current) {
+		AntiEspConfig config = current.config;
+		if (!config.visibilityEntityCulling) {
+			return packet;
+		}
+		if (packet instanceof ClientboundAddEntityPacket add) {
+			ViewerState viewer = viewer(player.getUUID());
+			int id = add.getId();
+			viewer.visibleEntities.remove(id);
+			viewer.hiddenEntities.add(id);
+			return null;
+		}
+		if (packet instanceof ClientboundRemoveEntitiesPacket remove) {
+			ViewerState viewer = VIEWERS.get(player.getUUID());
+			if (viewer != null) {
+				for (int id : Compat.removeEntityIds(remove)) {
+					viewer.hiddenEntities.remove(id);
+					viewer.visibleEntities.remove(id);
+				}
+			}
+			return packet;
+		}
+		ViewerState viewer = VIEWERS.get(player.getUUID());
+		if (viewer == null || viewer.hiddenEntities.isEmpty()) {
+			return packet;
+		}
+		if (packet instanceof ClientboundSetPassengersPacket passengers) {
+			if (viewer.hiddenEntities.contains(passengers.getVehicle())) {
+				return null;
+			}
+			for (int id : passengers.getPassengers()) {
+				if (viewer.hiddenEntities.contains(id)) {
+					return null;
+				}
+			}
+			return packet;
+		}
+		if (packet instanceof ClientboundSetEntityLinkPacket link) {
+			if (viewer.hiddenEntities.contains(link.getSourceId())
+					|| viewer.hiddenEntities.contains(link.getDestId())) {
+				return null;
+			}
+			return packet;
+		}
+		int id = entityIdOfPacket(packet);
+		if (id != -1 && viewer.hiddenEntities.contains(id)) {
+			return null;
+		}
+		return packet;
+	}
+
+	private static int entityIdOfPacket(Packet<?> packet) {
+		if (packet instanceof ClientboundSetEntityDataPacket p) {
+			return p.id();
+		}
+		if (packet instanceof ClientboundSetEquipmentPacket p) {
+			return p.getEntity();
+		}
+		if (packet instanceof ClientboundUpdateAttributesPacket p) {
+			return p.getEntityId();
+		}
+		if (packet instanceof ClientboundEntityPositionSyncPacket p) {
+			return p.id();
+		}
+		if (packet instanceof ClientboundTeleportEntityPacket p) {
+			return p.id();
+		}
+		if (packet instanceof ClientboundAnimatePacket p) {
+			return p.getId();
+		}
+		if (packet instanceof ClientboundMoveEntityPacket && MOVE_ENTITY_ID != null) {
+			try {
+				return MOVE_ENTITY_ID.getInt(packet);
+			} catch (Throwable ignored) {
+			}
+		}
+		if (packet instanceof ClientboundRotateHeadPacket && ROTATE_HEAD_ENTITY_ID != null) {
+			try {
+				return ROTATE_HEAD_ENTITY_ID.getInt(packet);
+			} catch (Throwable ignored) {
+			}
+		}
+		return -1;
+	}
+
+	private static void revealEntity(ServerPlayer viewer, Entity entity) {
+		int id = entity.getId();
+		ClientboundAddEntityPacket add = new ClientboundAddEntityPacket(
+				id,
+				entity.getUUID(),
+				entity.getX(),
+				entity.getY(),
+				entity.getZ(),
+				entity.getXRot(),
+				entity.getYRot(),
+				entity.getType(),
+				0,
+				entity.getDeltaMovement(),
+				entity.getYHeadRot()
+		);
+		sendBypassed(viewer, add);
+		List<SynchedEntityData.DataValue<?>> data = entity.getEntityData().getNonDefaultValues();
+		if (data != null && !data.isEmpty()) {
+			sendBypassed(viewer, new ClientboundSetEntityDataPacket(id, data));
+		}
+		if (entity instanceof LivingEntity living) {
+			List<Pair<EquipmentSlot, ItemStack>> slots = new ArrayList<>();
+			for (EquipmentSlot slot : EquipmentSlot.values()) {
+				ItemStack stack = living.getItemBySlot(slot);
+				if (stack != null && !stack.isEmpty()) {
+					slots.add(Pair.of(slot, stack));
+				}
+			}
+			if (!slots.isEmpty()) {
+				sendBypassed(viewer, new ClientboundSetEquipmentPacket(id, slots));
+			}
+			Collection<AttributeInstance> attributes = living.getAttributes().getSyncableAttributes();
+			if (attributes != null && !attributes.isEmpty()) {
+				sendBypassed(viewer, new ClientboundUpdateAttributesPacket(id, attributes));
+			}
+		}
+	}
+
+	private static void hideEntity(ServerPlayer viewer, int entityId) {
+		sendBypassed(viewer, new ClientboundRemoveEntitiesPacket(entityId));
+	}
+
+	private static void sendBypassed(ServerPlayer viewer, Packet<?> packet) {
+		if (viewer == null || viewer.hasDisconnected()) {
+			return;
+		}
+		DecoyPackets.mark(packet);
+		viewer.connection.send(packet);
+	}
+
+	private static void tickEntities(ServerPlayer player, ServerLevel level, ViewerState viewer,
+			AntiEspConfig config) {
+		if (!config.visibilityEntityCulling) {
+			restoreHiddenEntities(player, level, viewer);
+			return;
+		}
+		int budget = Math.max(1, config.visibilityEntityChecksPerTick);
+		if (!viewer.hiddenEntities.isEmpty()) {
+			if (viewer.hiddenEntityIter == null || !viewer.hiddenEntityIter.hasNext()) {
+				viewer.hiddenEntityIter = viewer.hiddenEntities.iterator();
+			}
+			for (int i = 0; i < budget; i++) {
+				if (!viewer.hiddenEntityIter.hasNext()) {
+					viewer.hiddenEntityIter = viewer.hiddenEntities.iterator();
+					if (!viewer.hiddenEntityIter.hasNext()) {
+						break;
+					}
+				}
+				int id = viewer.hiddenEntityIter.next();
+				Entity entity = level.getEntity(id);
+				if (entity == null || entity.isRemoved()) {
+					viewer.hiddenEntities.remove(id);
+					continue;
+				}
+				if (isEntityVisible(level, player, entity, config.visibilityEntityMaxDistance)) {
+					viewer.hiddenEntities.remove(id);
+					viewer.visibleEntities.add(id);
+					revealEntity(player, entity);
+				}
+			}
+		}
+		if (!viewer.visibleEntities.isEmpty()) {
+			if (viewer.visibleEntityIter == null || !viewer.visibleEntityIter.hasNext()) {
+				viewer.visibleEntityIter = viewer.visibleEntities.iterator();
+			}
+			for (int i = 0; i < budget; i++) {
+				if (!viewer.visibleEntityIter.hasNext()) {
+					viewer.visibleEntityIter = viewer.visibleEntities.iterator();
+					if (!viewer.visibleEntityIter.hasNext()) {
+						break;
+					}
+				}
+				int id = viewer.visibleEntityIter.next();
+				Entity entity = level.getEntity(id);
+				if (entity == null || entity.isRemoved()) {
+					viewer.visibleEntities.remove(id);
+					continue;
+				}
+				if (!isEntityVisible(level, player, entity, config.visibilityEntityMaxDistance)) {
+					viewer.visibleEntities.remove(id);
+					viewer.hiddenEntities.add(id);
+					hideEntity(player, id);
+				}
+			}
+		}
+	}
+
+	private static void restoreHiddenEntities(ServerPlayer player, ServerLevel level, ViewerState viewer) {
+		if (viewer.hiddenEntities.isEmpty()) {
+			viewer.visibleEntities.clear();
+			return;
+		}
+		for (int id : new ArrayList<>(viewer.hiddenEntities)) {
+			Entity entity = level.getEntity(id);
+			if (entity != null && !entity.isRemoved()) {
+				revealEntity(player, entity);
+			}
+		}
+		viewer.hiddenEntities.clear();
+		viewer.visibleEntities.clear();
+		viewer.hiddenEntityIter = null;
+		viewer.visibleEntityIter = null;
+	}
+
+	private static boolean isEntityVisible(ServerLevel level, ServerPlayer viewer, Entity entity, double maxDistance) {
+		if (entity == viewer || entity.isRemoved()) {
+			return false;
+		}
+		Vec3 eye = viewer.getEyePosition();
+		AABB box = entity.getBoundingBox();
+		Vec3 center = box.getCenter();
+		if (center.distanceToSqr(eye) > (maxDistance + 1.0) * (maxDistance + 1.0)) {
+			return false;
+		}
+		if (rayClearToPoint(level, eye, center)) {
+			return true;
+		}
+		Vec3 eyePoint = entity.getEyePosition();
+		if (eyePoint.distanceToSqr(center) > 0.01 && rayClearToPoint(level, eye, eyePoint)) {
+			return true;
+		}
+		double minX = box.minX + 0.05;
+		double maxX = box.maxX - 0.05;
+		double minY = box.minY + 0.05;
+		double maxY = box.maxY - 0.05;
+		double minZ = box.minZ + 0.05;
+		double maxZ = box.maxZ - 0.05;
+		if (maxX < minX) {
+			minX = maxX = center.x;
+		}
+		if (maxY < minY) {
+			minY = maxY = center.y;
+		}
+		if (maxZ < minZ) {
+			minZ = maxZ = center.z;
+		}
+		for (int xi = 0; xi < 2; xi++) {
+			double x = xi == 0 ? minX : maxX;
+			for (int yi = 0; yi < 2; yi++) {
+				double y = yi == 0 ? minY : maxY;
+				for (int zi = 0; zi < 2; zi++) {
+					double z = zi == 0 ? minZ : maxZ;
+					if (rayClearToPoint(level, eye, new Vec3(x, y, z))) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	private static boolean rayClearToPoint(Level level, Vec3 from, Vec3 to) {
+		double dx = to.x - from.x;
+		double dy = to.y - from.y;
+		double dz = to.z - from.z;
+		int x = (int) Math.floor(from.x);
+		int y = (int) Math.floor(from.y);
+		int z = (int) Math.floor(from.z);
+		int endX = (int) Math.floor(to.x);
+		int endY = (int) Math.floor(to.y);
+		int endZ = (int) Math.floor(to.z);
+		int stepX = dx > 0 ? 1 : (dx < 0 ? -1 : 0);
+		int stepY = dy > 0 ? 1 : (dy < 0 ? -1 : 0);
+		int stepZ = dz > 0 ? 1 : (dz < 0 ? -1 : 0);
+		double tDeltaX = stepX == 0 ? Double.MAX_VALUE : Math.abs(1.0 / dx);
+		double tDeltaY = stepY == 0 ? Double.MAX_VALUE : Math.abs(1.0 / dy);
+		double tDeltaZ = stepZ == 0 ? Double.MAX_VALUE : Math.abs(1.0 / dz);
+		double tMaxX = stepX == 0 ? Double.MAX_VALUE
+				: (stepX > 0 ? (x + 1 - from.x) : (from.x - x)) * tDeltaX;
+		double tMaxY = stepY == 0 ? Double.MAX_VALUE
+				: (stepY > 0 ? (y + 1 - from.y) : (from.y - y)) * tDeltaY;
+		double tMaxZ = stepZ == 0 ? Double.MAX_VALUE
+				: (stepZ > 0 ? (z + 1 - from.z) : (from.z - z)) * tDeltaZ;
+		for (int i = 0; i < 1024; i++) {
+			if (x == endX && y == endY && z == endZ) {
+				return true;
+			}
+			if (tMaxX <= tMaxY && tMaxX <= tMaxZ) {
+				x += stepX;
+				tMaxX += tDeltaX;
+			} else if (tMaxY <= tMaxZ) {
+				y += stepY;
+				tMaxY += tDeltaY;
+			} else {
+				z += stepZ;
+				tMaxZ += tDeltaZ;
+			}
+			if (x == endX && y == endY && z == endZ) {
+				BlockState endState = level.getBlockState(new BlockPos(x, y, z));
+				return !occludes(endState);
+			}
+			BlockState state = level.getBlockState(new BlockPos(x, y, z));
+			if (occludes(state)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	// ---------------------------------------------------------------------
+	// Server-thread visibility tracking
+	// ---------------------------------------------------------------------
+
+	public static void tick(MinecraftServer server) {
+		if (server == null) {
+			return;
+		}
+		tickCounter++;
+		Plan current = plan;
+		if (current == null || current.config == null) {
+			return;
+		}
+		AntiEspConfig config = current.config;
+		boolean blockVisibility = config.enabled && config.visibilityAwareMasking
+				&& (config.hideRealOres || config.hideRealStorage);
+		boolean entityVisibility = config.enabled && config.visibilityEntityCulling;
+		if (!blockVisibility && !entityVisibility) {
+			for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+				ViewerState viewer = VIEWERS.get(player.getUUID());
+				if (viewer != null && !viewer.hiddenEntities.isEmpty()
+						&& player.level() instanceof ServerLevel level) {
+					restoreHiddenEntities(player, level, viewer);
+				}
+			}
+			return;
+		}
+		if (blockVisibility) {
+			for (ServerLevel level : server.getAllLevels()) {
+				processLevelEvents(level, current, config);
+			}
+		}
+		int interval = Math.max(1, config.visibilityUpdateIntervalTicks);
+		boolean scanTick = tickCounter % interval == 0;
+		for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+			ViewerState viewer = viewer(player.getUUID());
+			viewer.player = player;
+			if (!(player.level() instanceof ServerLevel level)) {
+				continue;
+			}
+			if (viewer.dimension != level.dimension()) {
+				viewer.resetForDimension(level.dimension());
+			}
+			if (entityVisibility) {
+				if (scanTick) {
+					tickEntities(player, level, viewer, config);
+				}
+			} else if (!viewer.hiddenEntities.isEmpty()) {
+				restoreHiddenEntities(player, level, viewer);
+			}
+			if (blockVisibility && scanTick) {
+				tickBlocks(player, level, viewer, current, config);
+			}
+		}
+	}
+
+	private static void tickBlocks(ServerPlayer player, ServerLevel level, ViewerState viewer,
+			Plan current, AntiEspConfig config) {
+		Vec3 pos = player.position();
+		boolean moved = viewer.lastSweepPos == null || viewer.lastSweepPos.distanceToSqr(pos) > 0.25;
+		if (!viewer.sweeping) {
+			if (viewer.dirty || moved || tickCounter - viewer.lastSweepTick >= 40) {
+				startBlockSweep(player, level, viewer, config);
+			}
+		}
+		if (!viewer.sweeping) {
+			return;
+		}
+		int budget = Math.max(1, config.visibilityChecksPerTick);
+		int processed = 0;
+		while (viewer.sweepIndex < viewer.sweepList.size() && processed < budget) {
+			long packed = viewer.sweepList.get(viewer.sweepIndex++);
+			processed++;
+			processSweepPos(player, level, viewer, current, config, packed);
+		}
+		if (viewer.sweepIndex >= viewer.sweepList.size()) {
+			viewer.sweeping = false;
+			viewer.sweepList = null;
+			viewer.sweepIndex = 0;
+			viewer.lastSweepTick = tickCounter;
+		}
+	}
+
+	private static void startBlockSweep(ServerPlayer player, ServerLevel level, ViewerState viewer, AntiEspConfig config) {
+		ArrayList<Long> list = new ArrayList<>();
+		LongOpenHashSet seen = new LongOpenHashSet();
+		for (long packed : viewer.snapshotRevealed()) {
+			if (seen.add(packed)) {
+				list.add(packed);
+			}
+		}
+		LevelIndex index = LEVELS.get(level.dimension());
+		if (index != null) {
+			Vec3 eye = player.getEyePosition();
+			int centerX = player.getBlockX() >> 4;
+			int centerZ = player.getBlockZ() >> 4;
+			int radiusChunks = (int) Math.ceil(config.visibilityMaxDistance / 16.0) + 1;
+			double maxDist = config.visibilityMaxDistance + 1.0;
+			double maxDistSq = maxDist * maxDist;
+			for (int dx = -radiusChunks; dx <= radiusChunks; dx++) {
+				for (int dz = -radiusChunks; dz <= radiusChunks; dz++) {
+					ChunkIndex chunk = index.chunks.get(chunkKey(centerX + dx, centerZ + dz));
+					if (chunk == null || chunk.exposed.isEmpty()) {
+						continue;
+					}
+					for (LongIterator it = chunk.exposed.iterator(); it.hasNext();) {
+						long packed = it.nextLong();
+						BlockPos pos = BlockPos.of(packed);
+						double ddx = pos.getX() + 0.5 - eye.x;
+						double ddy = pos.getY() + 0.5 - eye.y;
+						double ddz = pos.getZ() + 0.5 - eye.z;
+						if (ddx * ddx + ddy * ddy + ddz * ddz > maxDistSq) {
+							continue;
+						}
+						if (seen.add(packed)) {
+							list.add(packed);
+						}
+					}
+				}
+			}
+		}
+		viewer.sweepList = list;
+		viewer.sweepIndex = 0;
+		viewer.sweeping = true;
+		viewer.lastSweepPos = player.position();
+		viewer.lastSweepTick = tickCounter;
+		viewer.dirty = false;
+	}
+
+	private static void processSweepPos(ServerPlayer player, ServerLevel level, ViewerState viewer,
+			Plan current, AntiEspConfig config, long packed) {
+		BlockPos pos = BlockPos.of(packed);
+		if (!level.isLoaded(pos)) {
+			viewer.removeRevealed(pos);
+			return;
+		}
+		BlockState state = level.getBlockState(pos);
+		boolean hidden = isHiddenState(current, state);
+		if (!hidden) {
+			if (viewer.removeRevealed(pos)) {
+				removeHiddenAt(level, pos);
+			}
+			return;
+		}
+		if (DecoyManager.isDecoyBlock(player, pos)) {
+			return;
+		}
+		boolean visible = isBlockVisible(level, player, pos, config.visibilityMaxDistance);
+		boolean revealed = viewer.isRevealed(pos);
+		if (visible) {
+			if (!revealed) {
+				viewer.addRevealed(pos);
+				revealBlock(player, level, pos, state, current);
+			}
+		} else if (revealed) {
+			viewer.removeRevealed(pos);
+			hideBlock(player, level, pos, state, current);
+		}
+	}
+
+	private static void revealBlock(ServerPlayer player, ServerLevel level, BlockPos pos, BlockState state, Plan current) {
+		AntiEspConfig config = current.config;
+		BlockState filler = maskStateForReveal(current, pos, state);
+		if (filler != null) {
+			sendBypassed(player, new ClientboundBlockUpdatePacket(pos, state));
+		}
+		if (config.hideRealStorage && state.hasBlockEntity()) {
+			BlockEntity be = level.getBlockEntity(pos);
+			if (be != null && current.hiddenStorageBeTypes.contains(be.getType())) {
+				ClientboundBlockEntityDataPacket packet = ClientboundBlockEntityDataPacket.create(be);
+				if (packet != null) {
+					sendBypassed(player, packet);
+				}
+			}
+		}
+	}
+
+	private static void hideBlock(ServerPlayer player, ServerLevel level, BlockPos pos, BlockState state, Plan current) {
+		AntiEspConfig config = current.config;
+		LevelContext context = LevelContext.of(level);
+		if (context == null) {
+			return;
+		}
+		BlockState replacement = maskState(current, context, pos.getY(), state);
+		if (replacement != null && replacement != state) {
+			sendBypassed(player, new ClientboundBlockUpdatePacket(pos, replacement));
+		} else if (config.hideRealStorage && state.hasBlockEntity()) {
+			// Block states are configured to stay visible, but the storage block
+			// entity must be removed from the client while occluded.
+			BlockState filler = current.storageFillerOverride != null
+					? current.storageFillerOverride
+					: autoStorageFiller(context, pos.getY());
+			sendBypassed(player, new ClientboundBlockUpdatePacket(pos, filler));
+			sendBypassed(player, new ClientboundBlockUpdatePacket(pos, state));
+		}
+	}
+
+	private static BlockState maskStateForReveal(Plan current, BlockPos pos, BlockState state) {
+		AntiEspConfig config = current.config;
+		Block block = state.getBlock();
+		if (config.hideRealOres && current.oreFillers.containsKey(block)) {
+			return current.oreFillers.get(block);
+		}
+		if (config.hideRealStorage && config.storageMaskBlockStates && current.hiddenStorageBlocks.contains(block)) {
+			return current.storageFillerOverride != null ? current.storageFillerOverride : Blocks.STONE.defaultBlockState();
+		}
+		return null;
+	}
+
+	private static boolean isHiddenState(Plan current, BlockState state) {
+		if (state == null) {
+			return false;
+		}
+		AntiEspConfig config = current.config;
+		Block block = state.getBlock();
+		if (config.hideRealOres && current.oreFillers.containsKey(block)) {
+			return true;
+		}
+		return config.hideRealStorage && current.hiddenStorageBlocks.contains(block);
+	}
+
+	private static boolean isBlockVisible(ServerLevel level, ServerPlayer player, BlockPos pos, double maxDistance) {
+		Vec3 eye = player.getEyePosition();
+		double cx = pos.getX() + 0.5;
+		double cy = pos.getY() + 0.5;
+		double cz = pos.getZ() + 0.5;
+		double dx = cx - eye.x;
+		double dy = cy - eye.y;
+		double dz = cz - eye.z;
+		if (dx * dx + dy * dy + dz * dz > (maxDistance + 1.0) * (maxDistance + 1.0)) {
+			return false;
+		}
+		for (Direction dir : Direction.values()) {
+			BlockPos neighborPos = pos.relative(dir);
+			if (!level.isLoaded(neighborPos)) {
+				continue;
+			}
+			BlockState neighbor = level.getBlockState(neighborPos);
+			if (occludes(neighbor)) {
+				continue;
+			}
+			double fx = cx + dir.getStepX() * 0.49;
+			double fy = cy + dir.getStepY() * 0.49;
+			double fz = cz + dir.getStepZ() * 0.49;
+			double fdx = fx - eye.x;
+			double fdy = fy - eye.y;
+			double fdz = fz - eye.z;
+			if (fdx * fdx + fdy * fdy + fdz * fdz > maxDistance * maxDistance) {
+				continue;
+			}
+			if (rayClearToBlock(level, eye, new Vec3(fx, fy, fz), pos)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean rayClearToBlock(Level level, Vec3 from, Vec3 to, BlockPos target) {
+		double dx = to.x - from.x;
+		double dy = to.y - from.y;
+		double dz = to.z - from.z;
+		int x = (int) Math.floor(from.x);
+		int y = (int) Math.floor(from.y);
+		int z = (int) Math.floor(from.z);
+		int endX = (int) Math.floor(to.x);
+		int endY = (int) Math.floor(to.y);
+		int endZ = (int) Math.floor(to.z);
+		int stepX = dx > 0 ? 1 : (dx < 0 ? -1 : 0);
+		int stepY = dy > 0 ? 1 : (dy < 0 ? -1 : 0);
+		int stepZ = dz > 0 ? 1 : (dz < 0 ? -1 : 0);
+		double tDeltaX = stepX == 0 ? Double.MAX_VALUE : Math.abs(1.0 / dx);
+		double tDeltaY = stepY == 0 ? Double.MAX_VALUE : Math.abs(1.0 / dy);
+		double tDeltaZ = stepZ == 0 ? Double.MAX_VALUE : Math.abs(1.0 / dz);
+		double tMaxX = stepX == 0 ? Double.MAX_VALUE
+				: (stepX > 0 ? (x + 1 - from.x) : (from.x - x)) * tDeltaX;
+		double tMaxY = stepY == 0 ? Double.MAX_VALUE
+				: (stepY > 0 ? (y + 1 - from.y) : (from.y - y)) * tDeltaY;
+		double tMaxZ = stepZ == 0 ? Double.MAX_VALUE
+				: (stepZ > 0 ? (z + 1 - from.z) : (from.z - z)) * tDeltaZ;
+		for (int i = 0; i < 1024; i++) {
+			if (x == endX && y == endY && z == endZ) {
+				return true;
+			}
+			if (tMaxX <= tMaxY && tMaxX <= tMaxZ) {
+				x += stepX;
+				tMaxX += tDeltaX;
+			} else if (tMaxY <= tMaxZ) {
+				y += stepY;
+				tMaxY += tDeltaY;
+			} else {
+				z += stepZ;
+				tMaxZ += tDeltaZ;
+			}
+			if (x == endX && y == endY && z == endZ) {
+				return true;
+			}
+			if (x == target.getX() && y == target.getY() && z == target.getZ()) {
+				return true;
+			}
+			BlockState state = level.getBlockState(new BlockPos(x, y, z));
+			if (occludes(state)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static boolean occludes(BlockState state) {
+		return state != null && (state.canOcclude() || state.hasBlockEntity());
+	}
+
+	// ---------------------------------------------------------------------
+	// Global per-level index
+	// ---------------------------------------------------------------------
+
+	private static void enqueueChunkRegistration(ResourceKey<Level> dimension, int chunkX, int chunkZ, List<Long> positions) {
+		LevelIndex index = levelIndex(dimension);
+		long[] packed = new long[positions.size()];
+		for (int i = 0; i < packed.length; i++) {
+			packed[i] = positions.get(i);
+		}
+		index.chunkEvents.add(new ChunkRegistration(chunkX, chunkZ, packed));
+	}
+
+	private static LevelIndex levelIndex(ResourceKey<Level> dimension) {
+		return LEVELS.computeIfAbsent(dimension, k -> new LevelIndex());
+	}
+
+	private static ViewerState viewer(UUID uuid) {
+		return VIEWERS.computeIfAbsent(uuid, ViewerState::new);
+	}
+
+	private static void processLevelEvents(ServerLevel level, Plan current, AntiEspConfig config) {
+		LevelIndex index = LEVELS.get(level.dimension());
+		if (index == null) {
+			return;
+		}
+		ChunkRegistration registration;
+		while ((registration = index.chunkEvents.poll()) != null) {
+			ChunkIndex chunk = index.chunks.computeIfAbsent(chunkKey(registration.chunkX, registration.chunkZ),
+					k -> new ChunkIndex());
+			for (long packed : registration.positions) {
+				BlockPos pos = BlockPos.of(packed);
+				if (!level.isLoaded(pos)) {
+					continue;
+				}
+				BlockState state = level.getBlockState(pos);
+				if (!isHiddenState(current, state)) {
+					continue;
+				}
+				addHidden(level, chunk, packed);
+			}
+			if (chunk.exposed.isEmpty()) {
+				index.chunks.remove(chunkKey(registration.chunkX, registration.chunkZ), chunk);
+			}
+			markViewersDirtyNear(level.dimension(),
+					registration.chunkX * 16 + 8.0,
+					registration.chunkZ * 16 + 8.0,
+					config.visibilityMaxDistance + 16.0);
+		}
+		Long boxedPos;
+		while ((boxedPos = index.changeEvents.poll()) != null) {
+			long packed = boxedPos;
+			BlockPos pos = BlockPos.of(packed);
+			if (!level.isLoaded(pos)) {
+				continue;
+			}
+			BlockState state = level.getBlockState(pos);
+			long ck = chunkKey(pos.getX() >> 4, pos.getZ() >> 4);
+			ChunkIndex chunk = index.chunks.get(ck);
+			if (isHiddenState(current, state)) {
+				if (isExposed(level, pos)) {
+					if (chunk == null) {
+						chunk = index.chunks.computeIfAbsent(ck, k -> new ChunkIndex());
+					}
+					chunk.exposed.add(packed);
+				} else if (chunk != null) {
+					chunk.exposed.remove(packed);
+				}
+			} else if (chunk != null) {
+				chunk.exposed.remove(packed);
+			}
+			if (chunk != null && chunk.exposed.isEmpty()) {
+				index.chunks.remove(ck, chunk);
+			}
+			for (Direction dir : Direction.values()) {
+				BlockPos neighborPos = pos.relative(dir);
+				long neighborPacked = neighborPos.asLong();
+				if (!level.isLoaded(neighborPos)) {
+					continue;
+				}
+				if (!isHiddenState(current, level.getBlockState(neighborPos))) {
+					continue;
+				}
+				long neighborKey = chunkKey(neighborPos.getX() >> 4, neighborPos.getZ() >> 4);
+				ChunkIndex neighborChunk = index.chunks.get(neighborKey);
+				if (isExposed(level, neighborPos)) {
+					if (neighborChunk == null) {
+						neighborChunk = index.chunks.computeIfAbsent(neighborKey, k -> new ChunkIndex());
+					}
+					neighborChunk.exposed.add(neighborPacked);
+				} else if (neighborChunk != null) {
+					neighborChunk.exposed.remove(neighborPacked);
+					if (neighborChunk.exposed.isEmpty()) {
+						index.chunks.remove(neighborKey, neighborChunk);
+					}
+				}
+			}
+			markViewersDirtyNear(level.dimension(), pos.getX() + 0.5, pos.getZ() + 0.5,
+					config.visibilityMaxDistance + 16.0);
+		}
+	}
+
+	private static void addHidden(ServerLevel level, ChunkIndex chunk, long packed) {
+		if (isExposed(level, BlockPos.of(packed))) {
+			chunk.exposed.add(packed);
+		}
+	}
+
+	private static void removeHiddenAt(ServerLevel level, BlockPos pos) {
+		LevelIndex index = LEVELS.get(level.dimension());
+		if (index == null) {
+			return;
+		}
+		long packed = pos.asLong();
+		long ck = chunkKey(pos.getX() >> 4, pos.getZ() >> 4);
+		ChunkIndex chunk = index.chunks.get(ck);
+		if (chunk != null) {
+			chunk.exposed.remove(packed);
+			if (chunk.exposed.isEmpty()) {
+				index.chunks.remove(ck, chunk);
+			}
+		}
+	}
+
+	private static boolean isExposed(ServerLevel level, BlockPos pos) {
+		for (Direction dir : Direction.values()) {
+			BlockPos neighborPos = pos.relative(dir);
+			if (!level.isLoaded(neighborPos)) {
+				continue;
+			}
+			BlockState neighbor = level.getBlockState(neighborPos);
+			if (!occludes(neighbor)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static void markViewersDirtyNear(ResourceKey<Level> dimension, double x, double z, double radius) {
+		double radiusSq = radius * radius;
+		for (ViewerState viewer : VIEWERS.values()) {
+			if (!dimension.equals(viewer.dimension)) {
+				continue;
+			}
+			ServerPlayer player = viewer.player;
+			if (player == null) {
+				continue;
+			}
+			double dx = player.getX() - x;
+			double dz = player.getZ() - z;
+			if (dx * dx + dz * dz <= radiusSq) {
+				viewer.markDirty();
+			}
+		}
+	}
+
+	private static long chunkKey(int chunkX, int chunkZ) {
+		return (((long) chunkX) << 32) | (chunkZ & 0xffffffffL);
+	}
+
+	private static Field findField(Class<?> clazz, String name) {
+		try {
+			Field field = clazz.getDeclaredField(name);
+			field.setAccessible(true);
+			return field;
+		} catch (Throwable t) {
+			return null;
+		}
+	}
+
 	static final class LevelContext {
 		final PalettedContainerFactory factory;
 		final int minY;
@@ -363,6 +1320,125 @@ public final class BlockMasker {
 				return null;
 			}
 			return new LevelContext(factory, level.getMinY(), level.getSectionsCount(), level.dimension());
+		}
+	}
+
+	private static final class ChunkRegistration {
+		final int chunkX;
+		final int chunkZ;
+		final long[] positions;
+
+		ChunkRegistration(int chunkX, int chunkZ, long[] positions) {
+			this.chunkX = chunkX;
+			this.chunkZ = chunkZ;
+			this.positions = positions;
+		}
+	}
+
+	private static final class ChunkIndex {
+		final LongOpenHashSet exposed = new LongOpenHashSet();
+	}
+
+	private static final class LevelIndex {
+		final Map<Long, ChunkIndex> chunks = new HashMap<>();
+		final Queue<ChunkRegistration> chunkEvents = new ConcurrentLinkedQueue<>();
+		final Queue<Long> changeEvents = new ConcurrentLinkedQueue<>();
+	}
+
+	private static final class ViewerState {
+		final UUID id;
+		volatile ResourceKey<Level> dimension;
+		volatile boolean dirty = true;
+		volatile ServerPlayer player;
+		final Object revealedLock = new Object();
+		final LongOpenHashSet revealed = new LongOpenHashSet();
+		final Set<Integer> visibleEntities = ConcurrentHashMap.newKeySet();
+		final Set<Integer> hiddenEntities = ConcurrentHashMap.newKeySet();
+		Iterator<Integer> hiddenEntityIter;
+		Iterator<Integer> visibleEntityIter;
+		boolean sweeping;
+		ArrayList<Long> sweepList;
+		int sweepIndex;
+		Vec3 lastSweepPos;
+		long lastSweepTick;
+
+		ViewerState(UUID id) {
+			this.id = id;
+		}
+
+		void resetBlocks() {
+			synchronized (revealedLock) {
+				revealed.clear();
+			}
+			sweeping = false;
+			sweepList = null;
+			sweepIndex = 0;
+			lastSweepPos = null;
+			dirty = true;
+		}
+
+		void reset() {
+			resetBlocks();
+			hiddenEntities.clear();
+			visibleEntities.clear();
+			hiddenEntityIter = null;
+			visibleEntityIter = null;
+		}
+
+		void resetForDimension(ResourceKey<Level> dimension) {
+			if (this.dimension == null) {
+				// Viewer state may be created by a packet handler before the first tick;
+				// preserve entity tracking from that first dimension.
+				this.dimension = dimension;
+				return;
+			}
+			this.dimension = dimension;
+			reset();
+		}
+
+		void markDirty() {
+			dirty = true;
+		}
+
+		boolean isRevealed(BlockPos pos) {
+			synchronized (revealedLock) {
+				return revealed.contains(pos.asLong());
+			}
+		}
+
+		void addRevealed(BlockPos pos) {
+			synchronized (revealedLock) {
+				revealed.add(pos.asLong());
+			}
+		}
+
+		boolean removeRevealed(BlockPos pos) {
+			synchronized (revealedLock) {
+				return revealed.remove(pos.asLong());
+			}
+		}
+
+		void clearRevealedInChunk(int chunkX, int chunkZ) {
+			synchronized (revealedLock) {
+				if (revealed.isEmpty()) {
+					return;
+				}
+				LongOpenHashSet kept = new LongOpenHashSet(revealed.size());
+				for (LongIterator it = revealed.iterator(); it.hasNext();) {
+					long packed = it.nextLong();
+					if ((BlockPos.getX(packed) >> 4) != chunkX || (BlockPos.getZ(packed) >> 4) != chunkZ) {
+						kept.add(packed);
+					}
+				}
+				revealed.clear();
+				revealed.addAll(kept);
+			}
+		}
+
+		long[] snapshotRevealed() {
+			synchronized (revealedLock) {
+				return revealed.toLongArray();
+			}
 		}
 	}
 

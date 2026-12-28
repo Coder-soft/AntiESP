@@ -22,12 +22,15 @@ import java.util.logging.Level;
 public final class PacketMaskHandler extends ChannelOutboundHandlerAdapter {
 	private static final String HANDLER_NAME = "antiesp_packet_masker";
 	private volatile BlockMasker.LevelContext context;
+	private volatile ServerPlayer player;
 
-	public PacketMaskHandler(BlockMasker.LevelContext context) {
+	public PacketMaskHandler(ServerPlayer player, BlockMasker.LevelContext context) {
+		this.player = player;
 		this.context = context;
 	}
 
-	void updateContext(BlockMasker.LevelContext context) {
+	void update(ServerPlayer player, BlockMasker.LevelContext context) {
+		this.player = player;
 		this.context = context;
 	}
 
@@ -35,9 +38,10 @@ public final class PacketMaskHandler extends ChannelOutboundHandlerAdapter {
 	public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
 		if (msg instanceof Packet<?> packet) {
 			BlockMasker.LevelContext current = this.context;
+			ServerPlayer currentPlayer = this.player;
 			Packet<?> masked;
 			try {
-				masked = BlockMasker.process(current, packet);
+				masked = BlockMasker.process(currentPlayer, current, packet);
 			} catch (Throwable t) {
 				masked = packet;
 			}
@@ -66,10 +70,10 @@ public final class PacketMaskHandler extends ChannelOutboundHandlerAdapter {
 			ChannelPipeline pipeline = channel.pipeline();
 			ChannelHandler existing = pipeline.get(HANDLER_NAME);
 			if (existing instanceof PacketMaskHandler handler) {
-				handler.updateContext(context);
+				handler.update(player, context);
 				return;
 			}
-			pipeline.addLast(HANDLER_NAME, new PacketMaskHandler(context));
+			pipeline.addLast(HANDLER_NAME, new PacketMaskHandler(player, context));
 		} catch (Throwable t) {
 			AntiEspPlugin.LOGGER.log(Level.WARNING, "AntiESP: could not attach packet masker", t);
 		}

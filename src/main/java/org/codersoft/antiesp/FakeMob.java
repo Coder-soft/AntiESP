@@ -135,7 +135,7 @@ public final class FakeMob {
 	private void sendSpawn(ServerPlayer viewer, AntiEspConfig config, Vec3 pos) {
 		float sendYaw = currentYaw(viewer, pos);
 		float sendPitch = currentPitch(viewer, pos, config);
-		viewer.connection.send(new ClientboundAddEntityPacket(
+		DecoyPackets.send(viewer, new ClientboundAddEntityPacket(
 				this.entityId, this.uuid, pos.x, pos.y, pos.z,
 				sendPitch, sendYaw, this.type, 0, Vec3.ZERO, sendYaw
 		));
@@ -148,7 +148,7 @@ public final class FakeMob {
 		if (this.type.getCategory() != MobCategory.MISC) {
 			data.add(SynchedEntityData.DataValue.create(LivingEntityDataAccessors.antiesp$health(), config.mobHealth));
 		}
-		viewer.connection.send(new ClientboundSetEntityDataPacket(this.entityId, data));
+		DecoyPackets.send(viewer, new ClientboundSetEntityDataPacket(this.entityId, data));
 		if (this.type.getCategory() != MobCategory.MISC) {
 			DecoyUtil.sendAttributes(viewer, this.entityId,
 					DecoyUtil.mobAttributes(this.type, config.mobHealth));
@@ -178,7 +178,7 @@ public final class FakeMob {
 		}
 		Vec3 pos = computePos(viewer);
 		if (config.mobResendTicks > 0 && this.tickCounter % config.mobResendTicks == 0) {
-			viewer.connection.send(new ClientboundRemoveEntitiesPacket(this.entityId));
+			DecoyPackets.send(viewer, new ClientboundRemoveEntitiesPacket(this.entityId));
 			sendSpawn(viewer, config, pos);
 			this.lastPos = pos;
 			return;
@@ -215,7 +215,7 @@ public final class FakeMob {
 	private void sendRotateHead(ServerPlayer viewer, float headYaw) {
 		byte packed = Mth.packDegrees(headYaw);
 		if (packed != Mth.packDegrees(this.lastHeadYaw)) {
-			viewer.connection.send(new ClientboundRotateHeadPacket(this.dummy, packed));
+			DecoyPackets.send(viewer, new ClientboundRotateHeadPacket(this.dummy, packed));
 		}
 	}
 
@@ -391,6 +391,6 @@ public final class FakeMob {
 		if (viewer.hasDisconnected()) {
 			return;
 		}
-		viewer.connection.send(new ClientboundRemoveEntitiesPacket(this.entityId));
+		DecoyPackets.send(viewer, new ClientboundRemoveEntitiesPacket(this.entityId));
 	}
 }

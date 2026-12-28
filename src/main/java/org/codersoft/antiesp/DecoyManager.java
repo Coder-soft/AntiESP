@@ -389,7 +389,7 @@ public final class DecoyManager {
 				continue;
 			}
 			BlockState state = level.getBlockState(pos);
-			if (state.isAir() || state.hasBlockEntity()) {
+			if (state.isAir() || state.hasBlockEntity() || BlockMasker.isHiddenBlock(state)) {
 				continue;
 			}
 			if (requireSolid && !state.isSolidRender()) {
@@ -542,6 +542,14 @@ public final class DecoyManager {
 		state.blocks.clear();
 		state.storage.clear();
 		state.usedBlocks.clear();
+	}
+
+	static boolean isDecoyBlock(ServerPlayer player, BlockPos pos) {
+		if (player == null || pos == null) {
+			return false;
+		}
+		ViewerState state = STATES.get(player.getUUID());
+		return state != null && state.usedBlocks.contains(pos);
 	}
 
 	public static void onDisconnect(ServerPlayer player) {

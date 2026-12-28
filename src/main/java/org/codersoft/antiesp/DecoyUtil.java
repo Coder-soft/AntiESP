@@ -407,7 +407,7 @@ final class DecoyUtil {
 
 	static void sendAttributes(ServerPlayer viewer, int entityId, List<AttributeInstance> attributes) {
 		if (attributes != null && !attributes.isEmpty()) {
-			viewer.connection.send(new ClientboundUpdateAttributesPacket(entityId, attributes));
+			DecoyPackets.send(viewer, new ClientboundUpdateAttributesPacket(entityId, attributes));
 		}
 	}
 

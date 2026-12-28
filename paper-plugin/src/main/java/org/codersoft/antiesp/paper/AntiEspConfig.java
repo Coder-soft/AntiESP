@@ -273,6 +273,13 @@ public final class AntiEspConfig {
 	public List<String> hiddenStorageTypes = new ArrayList<>(DEFAULT_HIDDEN_STORAGE_TYPES);
 	public String storageMaskFiller = "auto";
 	public volatile boolean storageMaskBlockStates = true;
+	public volatile boolean visibilityAwareMasking = true;
+	public double visibilityMaxDistance = 64.0;
+	public volatile boolean visibilityEntityCulling = true;
+	public double visibilityEntityMaxDistance = 96.0;
+	public int visibilityUpdateIntervalTicks = 2;
+	public int visibilityChecksPerTick = 64;
+	public int visibilityEntityChecksPerTick = 32;
 
 	public AntiEspConfig() {
 	}
@@ -450,6 +457,11 @@ public final class AntiEspConfig {
 		oreMaskFiller = validateFiller(normalizeFiller(oreMaskFiller));
 		hiddenStorageTypes = normalizeList(hiddenStorageTypes, DEFAULT_HIDDEN_STORAGE_TYPES, false, false);
 		storageMaskFiller = validateFiller(normalizeFiller(storageMaskFiller));
+		visibilityMaxDistance = clampDouble(visibilityMaxDistance, 8.0, 256.0);
+		visibilityEntityMaxDistance = clampDouble(visibilityEntityMaxDistance, 8.0, 256.0);
+		visibilityUpdateIntervalTicks = clampInt(visibilityUpdateIntervalTicks, 1, 40);
+		visibilityChecksPerTick = clampInt(visibilityChecksPerTick, 1, 4096);
+		visibilityEntityChecksPerTick = clampInt(visibilityEntityChecksPerTick, 1, 4096);
 	}
 
 	private static String normalizeFiller(String raw) {

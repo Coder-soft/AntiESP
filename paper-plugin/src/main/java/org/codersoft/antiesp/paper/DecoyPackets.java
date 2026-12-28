@@ -1,6 +1,7 @@
 package org.codersoft.antiesp.paper;
 
 import net.minecraft.network.protocol.Packet;
+import net.minecraft.server.level.ServerPlayer;
 
 import java.util.IdentityHashMap;
 import java.util.Map;
@@ -36,6 +37,14 @@ final class DecoyPackets {
 		synchronized (MARKED) {
 			return MARKED.remove(packet) != null;
 		}
+	}
+
+	static void send(ServerPlayer viewer, Packet<?> packet) {
+		if (viewer == null || packet == null) {
+			return;
+		}
+		mark(packet);
+		viewer.connection.send(packet);
 	}
 
 	static void clear() {

@@ -206,7 +206,7 @@ public final class Decoy {
 				ClientboundPlayerInfoUpdatePacket.Action.UPDATE_HAT,
 				ClientboundPlayerInfoUpdatePacket.Action.UPDATE_LIST_ORDER
 		);
-		viewer.connection.send(new ClientboundPlayerInfoUpdatePacket(actions, List.of(entry)));
+		DecoyPackets.send(viewer, new ClientboundPlayerInfoUpdatePacket(actions, List.of(entry)));
 
 		Vec3 pos = computePos(viewer);
 		float bodyYaw = computeYaw(viewer, pos);
@@ -219,14 +219,14 @@ public final class Decoy {
 		this.lastOnGround = currentOnGround();
 
 		// 2. Spawn as EntityType.PLAYER -> client creates RemotePlayer from the profile.
-		viewer.connection.send(new ClientboundAddEntityPacket(
+		DecoyPackets.send(viewer, new ClientboundAddEntityPacket(
 				this.entityId, this.uuid, pos.x, pos.y, pos.z,
 				pitchValue, bodyYaw, EntityType.PLAYER, 0, Vec3.ZERO, head
 		));
 
 		// 3. Metadata: invisible (hidden to normal clients), full health, random skin
 		// parts/crouch. Full health and model parts defeat naive metadata filters.
-		viewer.connection.send(new ClientboundSetEntityDataPacket(
+		DecoyPackets.send(viewer, new ClientboundSetEntityDataPacket(
 				this.entityId, buildMetadata(config, this.crouching, this.modelParts)));
 
 		// 4. Attributes, matching the vanilla pairing order for living entities.
@@ -364,7 +364,7 @@ public final class Decoy {
 			this.nextCrouchTick = this.tickCounter + DecoyUtil.randomRangeInt(random,
 					config.crouchToggleMinTicks, config.crouchToggleMaxTicks);
 			byte flags = buildFlags(config.invisible, this.crouching);
-			viewer.connection.send(new ClientboundSetEntityDataPacket(this.entityId,
+			DecoyPackets.send(viewer, new ClientboundSetEntityDataPacket(this.entityId,
 					List.of(SynchedEntityData.DataValue.create(SHARED_FLAGS, flags))));
 		}
 
@@ -374,7 +374,7 @@ public final class Decoy {
 			int action = random.nextDouble() < config.offhandSwingChance
 					? ClientboundAnimatePacket.SWING_OFF_HAND
 					: ClientboundAnimatePacket.SWING_MAIN_HAND;
-			viewer.connection.send(new ClientboundAnimatePacket(this.dummy, action));
+			DecoyPackets.send(viewer, new ClientboundAnimatePacket(this.dummy, action));
 		}
 	}
 
@@ -503,7 +503,7 @@ public final class Decoy {
 	private void sendRotateHead(ServerPlayer viewer, float head) {
 		byte packed = Mth.packDegrees(head);
 		if (packed != Mth.packDegrees(this.lastHeadYaw)) {
-			viewer.connection.send(new ClientboundRotateHeadPacket(this.dummy, packed));
+			DecoyPackets.send(viewer, new ClientboundRotateHeadPacket(this.dummy, packed));
 		}
 	}
 
@@ -511,7 +511,7 @@ public final class Decoy {
 		if (viewer.hasDisconnected()) {
 			return;
 		}
-		viewer.connection.send(new ClientboundRemoveEntitiesPacket(this.entityId));
-		viewer.connection.send(new ClientboundPlayerInfoRemovePacket(List.of(this.uuid)));
+		DecoyPackets.send(viewer, new ClientboundRemoveEntitiesPacket(this.entityId));
+		DecoyPackets.send(viewer, new ClientboundPlayerInfoRemovePacket(List.of(this.uuid)));
 	}
 }

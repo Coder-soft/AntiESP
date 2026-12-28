@@ -84,29 +84,45 @@ plus a `ClientboundBlockEntityDataPacket` containing minimal NBT (`id`, `x`, `y`
 scanners pick up these chests, barrels, furnaces, shulkers and other containers.
 The real world block is restored when the decoy ends.
 
-### Real ore / storage masking (anti-Xray / anti-BlockESP / anti-StorageESP)
+### Real ore / storage masking (visibility-aware anti-Xray / anti-BlockESP / anti-StorageESP)
 
 Decoys alone cannot stop Xray or BlockESP from finding real blocks, so AntiESP
-also filters the packets sent to each player:
+also filters the packets sent to each player. With the default
+`visibilityAwareMasking=true`, masking is line-of-sight aware: real ores and
+storage blocks that the player can actually see stay visible and usable, while
+occluded blocks (behind walls/terrain) are replaced with filler.
 
-- Real ores from `hiddenOreTypes` are replaced in outbound chunk packets,
-  single block updates and multi-block updates with `oreMaskFiller` (`auto` uses
-  deepslate for `deepslate_*` ores, netherrack for nether ores/ancient debris,
-  and stone otherwise).
-- Real storage blocks from `hiddenStorageTypes` are replaced in block-state
-  packets with `storageMaskFiller` (`auto` uses netherrack in the Nether,
-  end_stone in the End, deepslate below y=0 and stone otherwise). Their block
-  entity data is also removed from chunk packets and block-entity update packets
-  are suppressed.
-- Fake ore/storage decoy packets are identity-marked and pass through unchanged,
-  so ESP mods still see the decoys while real blocks are gone.
+- On chunk packets, single block updates and multi-block updates, hidden real
+  ores from `hiddenOreTypes` and hidden storage blocks from `hiddenStorageTypes`
+  are initially masked with `oreMaskFiller` / `storageMaskFiller` (`auto` uses
+  deepslate for `deepslate_*` ores, netherrack for nether ores/ancient debris
+  and Nether storage, end_stone in the End, deepslate below y=0 and stone
+  otherwise). Real block-entity data is removed from chunk packets and
+  block-entity update packets are suppressed while the block is occluded.
+- A budgeted server-thread raycast pass (`visibilityUpdateIntervalTicks`,
+  `visibilityChecksPerTick`, up to `visibilityMaxDistance` blocks) tests
+  exposed hidden blocks from the player's eye to any non-occluding face. Blocks
+  in line of sight are revealed with their real block state and block-entity
+  data; blocks that become occluded again are re-masked and their block entity
+  data is removed. Breaking a wall or moving into line of sight reveals the
+  real block while AntiESP remains enabled.
+- Real entities (mobs, items, players) are culled the same way when
+  `visibilityEntityCulling=true`: spawn packets for entities without line of
+  sight are dropped and later sync/metadata/equipment packets for them are
+  suppressed. Visible entities are restored with spawn + metadata + equipment +
+  attributes packets, and are removed again if they become occluded. Entities
+  behind walls are therefore hidden from EntityESP/Tracers while visible mobs
+  stay normal.
+- Fake ore/storage decoy packets and decoy entity packets are identity-marked
+  and bypass the masker, so ESP mods still see the decoys.
+- Setting `visibilityAwareMasking=false` restores the old global mask behavior
+  (all real hidden ores/storage are masked regardless of line of sight).
 
 The server world is untouched: containers and ores still exist and work on the
-server. With the default `storageMaskBlockStates=true`, real containers are
-visually replaced on the client too; set it to `false` if players must see and
-interact with real containers normally, accepting that StorageESP/BlockESP will
-still see the container block itself (its block-entity data and contents remain
-filtered).
+server. Visible real containers remain interactable while AntiESP is on. With
+`visibilityAwareMasking=false` and `storageMaskBlockStates=true`, real
+containers are visually replaced on the client everywhere; setting
+`storageMaskBlockStates=false` only filters block-entity data/updates.
 
 ## Compatibility across 26.x
 
@@ -310,6 +326,13 @@ values are clamped and the sanitized file is written back.
 | `hiddenStorageTypes` | 52 block IDs | Real container/storage blocks to mask (chests, copper chests, shulkers, barrels, furnaces, hoppers, brewing stands, crafters, shelves, pots, etc.). |
 | `storageMaskFiller` | `"auto"` | Replacement block ID, or `"auto"` for dimension/height-based filler. |
 | `storageMaskBlockStates` | `true` | Also replace hidden storage block states; `false` only filters block-entity data/updates and leaves containers visible. |
+| `visibilityAwareMasking` | `true` | Only mask hidden real blocks that are occluded from the player; visible real blocks stay visible/usable. `false` restores global masking. |
+| `visibilityMaxDistance` | `64.0` | Maximum eye-to-block raycast distance for visibility checks (8-256). |
+| `visibilityEntityCulling` | `true` | Hide real entities that are occluded from the player's line of sight. |
+| `visibilityEntityMaxDistance` | `96.0` | Maximum eye-to-entity raycast distance for entity visibility checks (8-256). |
+| `visibilityUpdateIntervalTicks` | `2` | Ticks between visibility raycast sweeps per player (1-40). |
+| `visibilityChecksPerTick` | `64` | Hidden block raycast candidates processed per player per sweep (1-4096). |
+| `visibilityEntityChecksPerTick` | `32` | Hidden entity raycast candidates processed per player per sweep (1-4096). |
 
 ## Commands
 

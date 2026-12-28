@@ -2,6 +2,7 @@ package org.codersoft.antiesp;
 
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
@@ -33,8 +34,15 @@ public class AntiEsp implements ModInitializer {
 		BlockMasker.reload(config);
 
 		CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> AntiEspCommands.register(dispatcher));
-		ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> DecoyManager.onDisconnect(handler.player));
+		ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+			DecoyManager.onDisconnect(handler.player);
+			BlockMasker.onDisconnect(handler.player);
+		});
 		ServerTickEvents.END_SERVER_TICK.register(DecoyManager::tick);
+		ServerTickEvents.END_SERVER_TICK.register(BlockMasker::tick);
+		ServerChunkEvents.CHUNK_UNLOAD.register((level, chunk) ->
+				BlockMasker.onChunkUnload(level.dimension(),
+						Compat.chunkPosX(chunk.getPos()), Compat.chunkPosZ(chunk.getPos())));
 		ServerLifecycleEvents.SERVER_STARTING.register(server -> {
 			AntiEspConfig current = config;
 			if (current.validateMaskFillers()) {
@@ -43,6 +51,7 @@ public class AntiEsp implements ModInitializer {
 			BlockMasker.reload(current);
 		});
 		ServerLifecycleEvents.SERVER_STOPPING.register(DecoyManager::onServerStopping);
+		ServerLifecycleEvents.SERVER_STOPPING.register(server -> BlockMasker.onServerStopping());
 		ServerLifecycleEvents.SERVER_STOPPING.register(server -> DecoyPackets.clear());
 
 		LOGGER.info("AntiESP initialized: enabled={}, players={} ({}), mobs={} ({}), items={} ({}), blocks={} ({}), storage={} ({}), radius={}",

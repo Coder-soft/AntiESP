@@ -1,5 +1,6 @@
 package org.codersoft.antiesp.paper;
 
+import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket;
 import net.minecraft.network.protocol.game.ClientboundMoveEntityPacket;
 import net.minecraft.server.level.ServerPlayer;
@@ -14,11 +15,13 @@ final class Compat {
 
 	static void sendPositionSync(ServerPlayer viewer, int entityId, Vec3 pos, Vec3 delta, float yaw, float pitch,
 			float headYaw, boolean onGround) {
-		viewer.connection.send(new ClientboundEntityPositionSyncPacket(
+		Packet<?> packet = new ClientboundEntityPositionSyncPacket(
 				entityId,
 				new PositionMoveRotation(pos, delta, yaw, pitch),
 				onGround
-		));
+		);
+		DecoyPackets.mark(packet);
+		viewer.connection.send(packet);
 	}
 
 	static boolean sendPosRot(ServerPlayer viewer, int entityId, Vec3 from, Vec3 to,
@@ -31,16 +34,20 @@ final class Compat {
 				|| dz < Short.MIN_VALUE || dz > Short.MAX_VALUE) {
 			return false;
 		}
-		viewer.connection.send(new ClientboundMoveEntityPacket.PosRot(
+		Packet<?> packet = new ClientboundMoveEntityPacket.PosRot(
 				entityId, (short) dx, (short) dy, (short) dz,
 				Mth.packDegrees(yaw), Mth.packDegrees(pitch), onGround
-		));
+		);
+		DecoyPackets.mark(packet);
+		viewer.connection.send(packet);
 		return true;
 	}
 
 	static void sendRot(ServerPlayer viewer, int entityId, float yaw, float pitch, boolean onGround) {
-		viewer.connection.send(new ClientboundMoveEntityPacket.Rot(
+		Packet<?> packet = new ClientboundMoveEntityPacket.Rot(
 				entityId, Mth.packDegrees(yaw), Mth.packDegrees(pitch), onGround
-		));
+		);
+		DecoyPackets.mark(packet);
+		viewer.connection.send(packet);
 	}
 }

@@ -7,10 +7,12 @@ import com.mojang.brigadier.context.CommandContext;
 
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkPacketData;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.network.protocol.game.ClientboundMoveEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.VecDelta;
 import net.minecraft.network.protocol.game.VecDeltaCodec;
 import net.minecraft.network.protocol.game.ClientboundSwingAnimationPacket;
@@ -23,6 +25,7 @@ import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.PositionPath;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.component.SwingAnimation;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.function.Predicate;
@@ -58,13 +61,15 @@ final class Compat {
 
 	static void sendPositionSync(ServerPlayer viewer, int entityId, Vec3 pos, Vec3 delta, float yaw, float pitch,
 			float headYaw, boolean onGround) {
-		viewer.connection.send(new ClientboundEntityPositionSyncPacket(
+		Packet<?> packet = new ClientboundEntityPositionSyncPacket(
 				entityId,
 				PositionPath.of(pos),
 				yaw,
 				pitch,
 				onGround
-		));
+		);
+		DecoyPackets.mark(packet);
+		viewer.connection.send(packet);
 	}
 
 	static boolean sendPosRot(ServerPlayer viewer, int entityId, Vec3 from, Vec3 to,
@@ -75,16 +80,20 @@ final class Compat {
 		if (delta == null) {
 			return false;
 		}
-		viewer.connection.send(new ClientboundMoveEntityPacket.PosRot(
+		Packet<?> packet = new ClientboundMoveEntityPacket.PosRot(
 				entityId, delta, Mth.packDegrees(yaw), Mth.packDegrees(pitch), onGround
-		));
+		);
+		DecoyPackets.mark(packet);
+		viewer.connection.send(packet);
 		return true;
 	}
 
 	static void sendRot(ServerPlayer viewer, int entityId, float yaw, float pitch, boolean onGround) {
-		viewer.connection.send(new ClientboundMoveEntityPacket.Rot(
+		Packet<?> packet = new ClientboundMoveEntityPacket.Rot(
 				entityId, Mth.packDegrees(yaw), Mth.packDegrees(pitch), onGround
-		));
+		);
+		DecoyPackets.mark(packet);
+		viewer.connection.send(packet);
 	}
 
 
@@ -93,10 +102,32 @@ final class Compat {
 	}
 
 	static void sendSwing(ServerPlayer viewer, Entity entity, boolean offHand) {
-		viewer.connection.send(new ClientboundSwingAnimationPacket(
+		Packet<?> packet = new ClientboundSwingAnimationPacket(
 				entity,
 				offHand ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND,
 				SwingAnimation.DEFAULT
-		));
+		);
+		DecoyPackets.mark(packet);
+		viewer.connection.send(packet);
+	}
+
+	static int chunkX(ClientboundLevelChunkWithLightPacket packet) {
+		return packet.x();
+	}
+
+	static int chunkZ(ClientboundLevelChunkWithLightPacket packet) {
+		return packet.z();
+	}
+
+	static int[] removeEntityIds(ClientboundRemoveEntitiesPacket packet) {
+		return packet.entityIds().toIntArray();
+	}
+
+	static int chunkPosX(ChunkPos pos) {
+		return pos.x();
+	}
+
+	static int chunkPosZ(ChunkPos pos) {
+		return pos.z();
 	}
 }
