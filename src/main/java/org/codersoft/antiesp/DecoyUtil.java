@@ -16,6 +16,7 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
+import net.minecraft.world.Difficulty;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
@@ -214,19 +215,21 @@ final class DecoyUtil {
 		return ItemStack.EMPTY;
 	}
 
-	static EntityType<?> randomMobType(AntiEspConfig config, Random random, ResourceKey<Level> dimension) {
+	static EntityType<?> randomMobType(AntiEspConfig config, Random random, ServerLevel level) {
 		List<String> types = config.mobTypes;
 		if (types == null || types.isEmpty()) {
 			return null;
 		}
+		ResourceKey<Level> dimension = level.dimension();
+		boolean peaceful = level.getDifficulty() == Difficulty.PEACEFUL;
 		// Prefer mobs that belong in the current dimension; fall back to the full
 		// configured list if none match so custom configs still produce decoys.
-		EntityType<?> type = pickMobType(config, random, dimension, true);
-		return type != null ? type : pickMobType(config, random, dimension, false);
+		EntityType<?> type = pickMobType(config, random, dimension, peaceful, true);
+		return type != null ? type : pickMobType(config, random, dimension, peaceful, false);
 	}
 
 	private static EntityType<?> pickMobType(AntiEspConfig config, Random random,
-			ResourceKey<Level> dimension, boolean enforceDimension) {
+			ResourceKey<Level> dimension, boolean peaceful, boolean enforceDimension) {
 		List<String> types = config.mobTypes;
 		EntityType<?> playerType = Compat.playerType();
 		for (int attempt = 0; attempt < types.size(); attempt++) {
@@ -241,6 +244,11 @@ final class DecoyUtil {
 				continue;
 			}
 			if (config.mobInvisible && hasVisibleEyes(type)) {
+				continue;
+			}
+			// Hostile decoys cannot exist on peaceful servers; 26.2+ clients skip
+			// them during entity creation, so filter them on the server instead.
+			if (peaceful && !type.isAllowedInPeaceful()) {
 				continue;
 			}
 			if (enforceDimension && !fitsDimension(type, dimension)) {

@@ -217,7 +217,7 @@ public final class DecoyManager {
 		}
 		int toSpawn = Math.min(config.mobSpawnBatchPerTick, Math.max(0, target - state.mobs.size()));
 		for (int i = 0; i < toSpawn; i++) {
-			EntityType<?> type = DecoyUtil.randomMobType(config, RANDOM, level.dimension());
+			EntityType<?> type = DecoyUtil.randomMobType(config, RANDOM, level);
 			if (type == null) {
 				break;
 			}
