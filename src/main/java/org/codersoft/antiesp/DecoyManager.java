@@ -7,11 +7,13 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -29,6 +31,7 @@ public final class DecoyManager {
 	private static final Set<String> ACTIVE_NAMES = new HashSet<>();
 	private static final Set<String> ONLINE_NAMES = new HashSet<>();
 	private static final AtomicInteger NEXT_ENTITY_ID = new AtomicInteger(1_000_000_000);
+	private static final AtomicInteger ENTITY_COUNTER = resolveEntityCounter();
 	private static final Random RANDOM = new Random();
 
 	private static final class ViewerState {
@@ -99,10 +102,12 @@ public final class DecoyManager {
 			return;
 		}
 
+		double playerVerticalLimit = Math.max(16.0, maxAbs(config.minHeight, config.maxHeight));
 		Iterator<Decoy> pit = state.players.iterator();
 		while (pit.hasNext()) {
 			Decoy decoy = pit.next();
-			if (decoy.isExpired()) {
+			if (decoy.isExpired() || outOfRange(decoy.position(player), player, config.radius,
+					config.playerDespawnMargin, playerVerticalLimit)) {
 				decoy.remove(player);
 				ACTIVE_NAMES.remove(decoy.name.toLowerCase(Locale.ROOT));
 				pit.remove();
@@ -432,7 +437,44 @@ public final class DecoyManager {
 		return (RANDOM.nextDouble() * 2.0 - 1.0) * amount;
 	}
 
+	private static AtomicInteger resolveEntityCounter() {
+		// 1.21.11/26.1.x: Entity.ENTITY_COUNTER. 26.2+: ServerLevel.ENTITY_COUNTER.
+		try {
+			Field field = Entity.class.getDeclaredField("ENTITY_COUNTER");
+			field.setAccessible(true);
+			Object value = field.get(null);
+			if (value instanceof AtomicInteger counter) {
+				return counter;
+			}
+		} catch (Throwable ignored) {
+		}
+		try {
+			Field field = ServerLevel.class.getDeclaredField("ENTITY_COUNTER");
+			field.setAccessible(true);
+			Object value = field.get(null);
+			if (value instanceof AtomicInteger counter) {
+				return counter;
+			}
+		} catch (Throwable ignored) {
+		}
+		return null;
+	}
+
 	private static int nextEntityId() {
+		AtomicInteger counter = ENTITY_COUNTER;
+		if (counter != null) {
+			for (int attempt = 0; attempt < 8; attempt++) {
+				int id = counter.incrementAndGet();
+				if (id > 0) {
+					// Real entity churn leaves occasional gaps; mirror that so decoy ids
+					// do not look like a perfectly contiguous synthetic range.
+					if (RANDOM.nextDouble() < 0.12) {
+						counter.incrementAndGet();
+					}
+					return id;
+				}
+			}
+		}
 		int id = NEXT_ENTITY_ID.getAndIncrement();
 		if (id >= 2_000_000_000) {
 			NEXT_ENTITY_ID.set(1_000_000_000);

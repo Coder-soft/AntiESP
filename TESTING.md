@@ -92,8 +92,8 @@ checks and server-log checks. Full payload checks (spawn types and storage
   gamerule names; the spawn radius gamerule is `respawn_radius`). The player
   then spawns at `(-8.5, 66.0, 28.5)` on solid ground with enclosed blocks for
   buried item decoys.
-- Default config is generated and verified (`136` keys, including the 7 masking
-  fields), then reloaded with the same reduced `8/4/2/3/2` config before the
+- Default config is generated and verified (`145` keys, including the 7 masking
+  and 9 player-realism fields), then reloaded with the same reduced `8/4/2/3/2` config before the
   client joins. The isolated rerun used port `25570` with `difficulty=peaceful`
   and hostile mob spawning disabled so accumulated test-world zombies cannot
   kill the client mid-suite.
@@ -106,7 +106,7 @@ checks and server-log checks. Full payload checks (spawn types and storage
 the masking changes):
 
 - Chat: **49/49 exact match**.
-- `default_config_match=true`, `default_config_keys=136`,
+- `default_config_match=true`, `default_config_keys=145`,
   `reload_before_client=true`, `config_match=true`.
 - Packets: total `87140`, `spawn_entity=650`, `player_info=242`,
   `block_change=349`, `tile_entity_data=78`, `entity_destroy=553`.
@@ -173,7 +173,7 @@ client join). Both targets passed every step:
    `fakeMobsPerPlayer=5`, `fakeItemsPerPlayer=0`, `fakeBlocksEnabled=false`,
    `mobResendTicks=40`, `decoyLifetimeSeconds=7`), unspecified keys remain at
    defaults (`decoysPerPlayer=48`, `fakeBlocksPerPlayer=24`,
-   `fakeStoragePerPlayer=12`, `fakeMobsEnabled=true`), config has `136` keys.
+   `fakeStoragePerPlayer=12`, `fakeMobsEnabled=true`), config has `145` keys.
 6. **No fatal lines** (`NoSuchFieldError`, `NoClassDefFoundError`, `FATAL`, etc.).
 
 Result: `fabric-1.21.11` PASS, `paper-leaf-1.21.11` PASS.
@@ -231,8 +231,9 @@ Verifies the generated default config values and that the default
 
 All eight versions passed (`ok=true`, `chat_match=true`,
 `default_config_match=true`, zero server-log errors). Those baseline runs were
-captured with the earlier `121`-key config; the 7 masking fields were added
-later and are checked as `136` keys in the post-masking matrix reruns below:
+captured with the earlier `121`-key config; the 7 masking fields and 9
+player-realism fields were added later and are checked as `145` keys in the
+post-masking matrix reruns below:
 
 | Minecraft | Client | `spawn_entity` | `player_info` | `block_change` | `tile_entity_data` | `entity_destroy` | Storage NBT | Time |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -333,11 +334,11 @@ capture initial chunks and live updates, then issued live `setblock` and
 
 ### Matrix and config reruns after masking
 
-- Fabric `1.21.11`: `ok=true`, 49/49 exact chat, `136` config keys, all packet
+- Fabric `1.21.11`: `ok=true`, 49/49 exact chat, `145` config keys, all packet
   minimums met, zero server-log errors.
 - Paper/Leaf `1.21.11` (isolated `leaf-test`): `ok=true`, 49/49 exact chat,
-  `136` config keys, zero server-log errors.
-- Config sanitization/reload suite on both targets: PASS with `136` keys.
+  `145` config keys, zero server-log errors.
+- Config sanitization/reload suite on both targets: PASS with `145` keys.
 - All 8 Fabric jars were rebuilt after the accessor-mixin changes and the Paper
   jar was rebuilt; additional 26.x matrix reruns are recorded in
   `matrix-results.json`.
@@ -357,8 +358,29 @@ mob changes:
   excluded from Overworld decoy selection and only used in the Nether, with a
   fallback to the configured list if no dimension-compatible mobs are available.
 - Config sanitization/reload suite passed on Fabric `1.21.11` and Paper/Leaf
-  `1.21.11` with `136` keys and the new wander/ground-snap clamps.
+  `1.21.11` with `145` keys and the new player-realism, wander and
+  ground-snap clamps.
 - All eight Fabric version jars and the Paper `1.21.11` jar built successfully.
+
+### Player decoy realism
+
+Player decoys now send the full vanilla-style spawn sequence and movement
+profile instead of a bare invisible orbit:
+
+- Signed Mojang skin textures (`skinTextures`, 10 built-in `value|signature`
+  entries) are attached to the fake `GameProfile`; `INITIALIZE_CHAT` is included
+  in the player-info update.
+- `ClientboundUpdateAttributesPacket` is sent after metadata with the vanilla
+  player attribute set and configured `playerHealth`.
+- With `playerWander=true` (default), decoys walk between ground-snapped
+  waypoints using compact `PosRot`/`Rot` packets and periodic full position
+  syncs, with correct `onGround`, separate body/head yaw, pauses and idle
+  look-around. `playerWander=false` keeps the legacy viewer-orbit movement.
+- Out-of-range player decoys despawn and respawn using `playerDespawnMargin`.
+- Config sanitization/reload coverage now checks `145` keys and the new
+  `playerWanderSpeed`, `playerWanderRadius`, `playerPauseChance`,
+  `playerPauseMinTicks`, `playerPauseMaxTicks`, `playerDespawnMargin` and
+  `skinTextures` defaults/clamps.
 
 ## 8. Earlier baseline verification
 
@@ -382,7 +404,8 @@ became glowing/red only while PlayerESP was enabled.
 ### Stationary player-decoy variance (Paper/Leaf 1.21.11)
 
 Verified on the rebuilt Paper jar with the then-current default config (`121`
-keys before the 7 masking fields were added; current default is `136`),
+keys before the 7 masking fields and 9 player-realism fields were added;
+current default is `145`),
 `stationaryChance=0.35`, `stationaryDriftRadius=0.75`. A real 1.21.11 Fabric
 client joined the live Leaf server for 22 s and its captured packets were
 analyzed per player-decoy entity:

@@ -31,10 +31,11 @@ import java.util.UUID;
  * One fake client-side RemotePlayer that only a single viewer can see.
  *
  * <p>It is a real protocol player: PlayerInfoUpdate(ADD_PLAYER) -> AddEntity(PLAYER) ->
- * SetEntityData. The client therefore constructs a RemotePlayer (instanceof Player),
- * which is exactly what player ESP mods filter for. The default invisibility shared
- * flag keeps it completely hidden from normal clients, while the vanilla glowing
- * outline path still renders it for ESP mods that force Entity#isCurrentlyGlowing.
+ * SetEntityData -> UpdateAttributes. The client therefore constructs a RemotePlayer
+ * (instanceof Player), which is exactly what player ESP mods filter for. The default
+ * invisibility shared flag keeps it completely hidden from normal clients, while the
+ * vanilla glowing outline path still renders it for ESP mods that force
+ * Entity#isCurrentlyGlowing.
  */
 public final class Decoy {
 	public static final class OrbitSpec {
@@ -75,7 +76,29 @@ public final class Decoy {
 	private final double heightOffset;
 	private final double radialOffset;
 
+	// Ground-anchored wander mode (playerWander=true)
+	private final boolean wander;
+	private final boolean groundSnap;
+	private final double anchorX;
+	private final double anchorZ;
+	private final double wanderRadius;
+	private final double speed;
+	private double x;
+	private double y;
+	private double z;
+	private double targetX;
+	private double targetZ;
+	private int pauseTicks;
+	private float yaw;
+	private float headYaw;
+	private float pitch;
+	private boolean onGround;
+
 	private Vec3 lastPos;
+	private float lastYaw;
+	private float lastPitch;
+	private float lastHeadYaw;
+	private boolean lastOnGround;
 	private int tickCounter;
 	private int nextActionTick;
 	private int nextCrouchTick;
@@ -93,7 +116,7 @@ public final class Decoy {
 		this.entityId = entityId;
 		this.uuid = UUID.randomUUID();
 		this.name = DecoyManager.nextName(random, config);
-		this.profile = new GameProfile(this.uuid, this.name);
+		this.profile = DecoyUtil.createProfile(this.uuid, this.name, config, random);
 		this.dummy = new DummyEntity(level, entityId);
 		this.orbit = orbit;
 		this.tangentOffset = tangentOffset;
@@ -113,6 +136,38 @@ public final class Decoy {
 				? (int) Math.min(Integer.MAX_VALUE, Math.max(20L,
 						(long) ((config.decoyLifetimeSeconds * 0.5 + random.nextDouble() * config.decoyLifetimeSeconds) * 20.0)))
 				: Integer.MAX_VALUE;
+
+		this.wander = config.playerWander;
+		this.groundSnap = config.playerGroundSnap;
+		double angle = orbit.baseAngle;
+		double radius = orbit.baseRadius + radialOffset + orbit.radiusAmp * Math.sin(orbit.phase);
+		double radialX = Math.cos(angle);
+		double radialZ = Math.sin(angle);
+		this.anchorX = viewer.getX() + radialX * radius + (-radialZ) * tangentOffset;
+		this.anchorZ = viewer.getZ() + radialZ * radius + radialX * tangentOffset;
+		double desiredY = viewer.getY() + orbit.baseHeight + heightOffset
+				+ orbit.bobAmp * Math.sin(orbit.bobPhase);
+		Double groundY = null;
+		if (this.groundSnap) {
+			groundY = DecoyUtil.findPlayerSpawnGroundY(level, this.anchorX, this.anchorZ,
+					viewer.getY(), config.minHeight, config.maxHeight);
+		}
+		this.x = this.anchorX;
+		this.z = this.anchorZ;
+		this.y = groundY != null ? groundY : desiredY;
+		this.onGround = groundY != null;
+		this.wanderRadius = config.playerWanderRadius;
+		double speedFactor = 0.8 + random.nextDouble() * 0.4;
+		this.speed = config.playerWanderSpeed * speedFactor;
+		this.yaw = random.nextFloat() * 360.0F - 180.0F;
+		this.headYaw = this.yaw;
+		this.pitch = clampPitch(this.basePitch, config);
+		this.targetX = this.x;
+		this.targetZ = this.z;
+		this.pauseTicks = 0;
+		if (this.wander) {
+			chooseTarget(random, config);
+		}
 
 		int latency = DecoyUtil.randomRangeInt(random, config.latencyMin, config.latencyMax);
 		net.minecraft.world.level.GameType gameType = random.nextDouble() < config.adventureChance
@@ -134,6 +189,7 @@ public final class Decoy {
 		);
 		EnumSet<ClientboundPlayerInfoUpdatePacket.Action> actions = EnumSet.of(
 				ClientboundPlayerInfoUpdatePacket.Action.ADD_PLAYER,
+				ClientboundPlayerInfoUpdatePacket.Action.INITIALIZE_CHAT,
 				ClientboundPlayerInfoUpdatePacket.Action.UPDATE_GAME_MODE,
 				ClientboundPlayerInfoUpdatePacket.Action.UPDATE_LISTED,
 				ClientboundPlayerInfoUpdatePacket.Action.UPDATE_LATENCY,
@@ -144,20 +200,28 @@ public final class Decoy {
 		viewer.connection.send(createInfoPacket(level, actions, List.of(entry)));
 
 		Vec3 pos = computePos(viewer);
-		float yaw = computeYaw(viewer, pos);
-		float pitch = computePitch(viewer, pos, config);
+		float bodyYaw = computeYaw(viewer, pos);
+		float pitchValue = computePitch(viewer, pos, config);
+		float head = computeHeadYaw(bodyYaw);
 		this.lastPos = pos;
+		this.lastYaw = bodyYaw;
+		this.lastPitch = pitchValue;
+		this.lastHeadYaw = head;
+		this.lastOnGround = currentOnGround();
 
 		// 2. Spawn as EntityType.PLAYER -> client creates RemotePlayer from the profile.
 		viewer.connection.send(new ClientboundAddEntityPacket(
 				this.entityId, this.uuid, pos.x, pos.y, pos.z,
-				pitch, yaw, Compat.playerType(), 0, Vec3.ZERO, yaw
+				pitchValue, bodyYaw, Compat.playerType(), 0, Vec3.ZERO, head
 		));
 
 		// 3. Metadata: invisible (hidden to normal clients), full health, random skin
 		// parts/crouch. Full health and model parts defeat naive metadata filters.
 		viewer.connection.send(new ClientboundSetEntityDataPacket(this.entityId,
 				buildMetadata(config, this.crouching, this.modelParts)));
+
+		// 4. Attributes, matching the vanilla pairing order for living entities.
+		DecoyUtil.sendAttributes(viewer, this.entityId, DecoyUtil.playerAttributes(config.playerHealth));
 	}
 
 	public static OrbitSpec createOrbit(Random random, AntiEspConfig config) {
@@ -243,21 +307,52 @@ public final class Decoy {
 		return this.tickCounter >= this.lifetimeTicks;
 	}
 
+	public Vec3 position(ServerPlayer viewer) {
+		return computePos(viewer);
+	}
+
 	public void tick(ServerPlayer viewer, ServerLevel level, AntiEspConfig config, Random random) {
 		this.tickCounter++;
+
+		if (this.wander) {
+			updateWander(level, config, random);
+		}
 
 		if (this.tickCounter % config.updateIntervalTicks != 0) {
 			return;
 		}
 
 		Vec3 pos = computePos(viewer);
-		Vec3 delta = pos.subtract(this.lastPos).scale(1.0 / config.updateIntervalTicks);
-		float yaw = computeYaw(viewer, pos);
-		float pitch = computePitch(viewer, pos, config);
+		float bodyYaw = computeYaw(viewer, pos);
+		float pitchValue = computePitch(viewer, pos, config);
+		float head = computeHeadYaw(bodyYaw);
+		boolean ground = currentOnGround();
 
-		Compat.sendPositionSync(viewer, this.entityId, pos, delta, yaw, pitch);
-		viewer.connection.send(new ClientboundRotateHeadPacket(this.dummy, Mth.packDegrees(yaw)));
+		if (!this.wander) {
+			Vec3 delta = pos.subtract(this.lastPos).scale(1.0 / config.updateIntervalTicks);
+			Compat.sendPositionSync(viewer, this.entityId, pos, delta, bodyYaw, pitchValue, head, false);
+			sendRotateHead(viewer, head);
+		} else {
+			boolean forceSync = ground != this.lastOnGround || this.tickCounter % 400 == 0;
+			if (forceSync) {
+				Vec3 delta = pos.subtract(this.lastPos).scale(1.0 / config.updateIntervalTicks);
+				Compat.sendPositionSync(viewer, this.entityId, pos, delta, bodyYaw, pitchValue, head, ground);
+			} else if (pos.distanceToSqr(this.lastPos) > 1.0e-7) {
+				if (!Compat.sendPosRot(viewer, this.entityId, this.lastPos, pos, bodyYaw, pitchValue, ground)) {
+					Vec3 delta = pos.subtract(this.lastPos).scale(1.0 / config.updateIntervalTicks);
+					Compat.sendPositionSync(viewer, this.entityId, pos, delta, bodyYaw, pitchValue, head, ground);
+				}
+			} else if (Mth.packDegrees(this.lastYaw) != Mth.packDegrees(bodyYaw)
+					|| Mth.packDegrees(this.lastPitch) != Mth.packDegrees(pitchValue)) {
+				Compat.sendRot(viewer, this.entityId, bodyYaw, pitchValue, ground);
+			}
+			sendRotateHead(viewer, head);
+		}
 		this.lastPos = pos;
+		this.lastYaw = bodyYaw;
+		this.lastPitch = pitchValue;
+		this.lastHeadYaw = head;
+		this.lastOnGround = ground;
 
 		if (this.tickCounter >= this.nextCrouchTick) {
 			this.crouching = !this.crouching;
@@ -275,7 +370,70 @@ public final class Decoy {
 		}
 	}
 
+	private void updateWander(ServerLevel level, AntiEspConfig config, Random random) {
+		if (this.pauseTicks > 0) {
+			this.pauseTicks--;
+			if (this.pauseTicks % 10 == 0) {
+				// Idle look-around while the body remains stationary.
+				this.headYaw = wrapDegrees(this.headYaw + (random.nextFloat() - 0.5F) * 30.0F);
+				this.pitch = clampPitch(this.basePitch + (random.nextFloat() - 0.5F) * 10.0F, config);
+			}
+			return;
+		}
+
+		double dx = this.targetX - this.x;
+		double dz = this.targetZ - this.z;
+		double dist = Math.sqrt(dx * dx + dz * dz);
+		if (dist < 0.25) {
+			if (random.nextDouble() < config.playerPauseChance) {
+				this.pauseTicks = DecoyUtil.randomRangeInt(random,
+						config.playerPauseMinTicks, config.playerPauseMaxTicks);
+			}
+			chooseTarget(random, config);
+			return;
+		}
+
+		double step = Math.min(dist, Math.max(0.005, this.speed));
+		double nx = this.x + (dx / dist) * step;
+		double nz = this.z + (dz / dist) * step;
+		if (this.groundSnap) {
+			Double groundY = DecoyUtil.findStepGroundY(level, nx, nz, this.y, 1.05);
+			if (groundY == null || Math.abs(groundY - this.y) > 1.05) {
+				chooseTarget(random, config);
+				return;
+			}
+			this.y = groundY;
+			this.onGround = true;
+		} else {
+			this.onGround = false;
+		}
+		this.x = nx;
+		this.z = nz;
+		this.yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+		this.headYaw = this.yaw;
+		this.pitch = clampPitch(this.basePitch, config);
+	}
+
+	private void chooseTarget(Random random, AntiEspConfig config) {
+		for (int attempt = 0; attempt < 8; attempt++) {
+			double angle = random.nextDouble() * Math.PI * 2.0;
+			double radius = this.wanderRadius * Math.sqrt(random.nextDouble());
+			double tx = this.anchorX + Math.cos(angle) * radius;
+			double tz = this.anchorZ + Math.sin(angle) * radius;
+			if (Math.hypot(tx - this.x, tz - this.z) > 1.0) {
+				this.targetX = tx;
+				this.targetZ = tz;
+				return;
+			}
+		}
+		this.targetX = this.anchorX;
+		this.targetZ = this.anchorZ;
+	}
+
 	private Vec3 computePos(ServerPlayer viewer) {
+		if (this.wander) {
+			return new Vec3(this.x, this.y, this.z);
+		}
 		double t = this.tickCounter / 20.0;
 		double angle = this.orbit.baseAngle + this.orbit.angularSpeed * t;
 		double radius = this.orbit.baseRadius + this.radialOffset
@@ -290,19 +448,55 @@ public final class Decoy {
 	}
 
 	private float computeYaw(ServerPlayer viewer, Vec3 pos) {
+		if (this.wander) {
+			return this.yaw;
+		}
 		double dx = viewer.getX() - pos.x;
 		double dz = viewer.getZ() - pos.z;
 		return (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
 	}
 
 	private float computePitch(ServerPlayer viewer, Vec3 pos, AntiEspConfig config) {
+		if (this.wander) {
+			return clampPitch(this.pitch, config);
+		}
 		double dx = viewer.getX() - pos.x;
 		double dz = viewer.getZ() - pos.z;
 		double dy = viewer.getEyeY() - (pos.y + 1.62);
 		double horizontal = Math.sqrt(dx * dx + dz * dz);
 		float lookPitch = (float) Math.toDegrees(Math.atan2(-dy, Math.max(0.001, horizontal)));
-		float pitch = lookPitch + this.basePitch;
-		return Math.max(config.pitchMin, Math.min(config.pitchMax, pitch));
+		float pitchValue = lookPitch + this.basePitch;
+		return Math.max(config.pitchMin, Math.min(config.pitchMax, pitchValue));
+	}
+
+	private float computeHeadYaw(float bodyYaw) {
+		return this.wander ? this.headYaw : bodyYaw;
+	}
+
+	private boolean currentOnGround() {
+		return this.wander && this.onGround;
+	}
+
+	private static float clampPitch(float value, AntiEspConfig config) {
+		return Math.max(config.pitchMin, Math.min(config.pitchMax, value));
+	}
+
+	private static float wrapDegrees(float value) {
+		value %= 360.0F;
+		if (value >= 180.0F) {
+			value -= 360.0F;
+		}
+		if (value < -180.0F) {
+			value += 360.0F;
+		}
+		return value;
+	}
+
+	private void sendRotateHead(ServerPlayer viewer, float head) {
+		byte packed = Mth.packDegrees(head);
+		if (packed != Mth.packDegrees(this.lastHeadYaw)) {
+			viewer.connection.send(new ClientboundRotateHeadPacket(this.dummy, packed));
+		}
 	}
 
 	public void remove(ServerPlayer viewer) {

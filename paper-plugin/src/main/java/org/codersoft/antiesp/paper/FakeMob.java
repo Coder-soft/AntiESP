@@ -3,7 +3,6 @@ package org.codersoft.antiesp.paper;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
-import net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundRotateHeadPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
@@ -15,7 +14,6 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.MobCategory;
-import net.minecraft.world.entity.PositionMoveRotation;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
@@ -63,6 +61,11 @@ public final class FakeMob {
 	private final int lifetimeTicks;
 
 	private Vec3 lastPos;
+	private float lastYaw;
+	private float lastPitch;
+	private float lastHeadYaw;
+	private boolean lastOnGround;
+	private boolean onGround;
 	private int tickCounter;
 
 	public FakeMob(ServerPlayer viewer, ServerLevel level, int entityId, EntityType<?> type,
@@ -107,6 +110,7 @@ public final class FakeMob {
 		this.flyBaseY = groundY != null
 				? groundY
 				: viewer.getY() + DecoyUtil.randomRange(random, config.mobMinHeight, config.mobMaxHeight);
+		this.onGround = groundY != null;
 		this.x = this.anchorX;
 		this.y = this.flyBaseY;
 		this.z = this.anchorZ;
@@ -143,6 +147,15 @@ public final class FakeMob {
 			data.add(SynchedEntityData.DataValue.create(LivingEntity.DATA_HEALTH_ID, config.mobHealth));
 		}
 		viewer.connection.send(new ClientboundSetEntityDataPacket(this.entityId, data));
+		if (this.type.getCategory() != MobCategory.MISC) {
+			DecoyUtil.sendAttributes(viewer, this.entityId,
+					DecoyUtil.mobAttributes(this.type, config.mobHealth));
+		}
+		this.lastPos = pos;
+		this.lastYaw = sendYaw;
+		this.lastPitch = sendPitch;
+		this.lastHeadYaw = sendYaw;
+		this.lastOnGround = this.onGround;
 	}
 
 	public boolean isExpired() {
@@ -168,16 +181,40 @@ public final class FakeMob {
 			this.lastPos = pos;
 			return;
 		}
-		Vec3 delta = pos.subtract(this.lastPos).scale(1.0 / config.mobUpdateIntervalTicks);
 		float sendYaw = currentYaw(viewer, pos);
 		float sendPitch = currentPitch(viewer, pos, config);
-		viewer.connection.send(new ClientboundEntityPositionSyncPacket(
-				this.entityId,
-				new PositionMoveRotation(pos, delta, sendYaw, sendPitch),
-				false
-		));
-		viewer.connection.send(new ClientboundRotateHeadPacket(this.dummy, Mth.packDegrees(sendYaw)));
+		boolean ground = this.wander && this.onGround;
+		if (!this.wander) {
+			Vec3 delta = pos.subtract(this.lastPos).scale(1.0 / config.mobUpdateIntervalTicks);
+			Compat.sendPositionSync(viewer, this.entityId, pos, delta, sendYaw, sendPitch, sendYaw, false);
+		} else {
+			boolean forceSync = ground != this.lastOnGround || this.tickCounter % 400 == 0;
+			if (forceSync) {
+				Vec3 delta = pos.subtract(this.lastPos).scale(1.0 / config.mobUpdateIntervalTicks);
+				Compat.sendPositionSync(viewer, this.entityId, pos, delta, sendYaw, sendPitch, sendYaw, ground);
+			} else if (pos.distanceToSqr(this.lastPos) > 1.0e-7) {
+				if (!Compat.sendPosRot(viewer, this.entityId, this.lastPos, pos, sendYaw, sendPitch, ground)) {
+					Vec3 delta = pos.subtract(this.lastPos).scale(1.0 / config.mobUpdateIntervalTicks);
+					Compat.sendPositionSync(viewer, this.entityId, pos, delta, sendYaw, sendPitch, sendYaw, ground);
+				}
+			} else if (Mth.packDegrees(this.lastYaw) != Mth.packDegrees(sendYaw)
+					|| Mth.packDegrees(this.lastPitch) != Mth.packDegrees(sendPitch)) {
+				Compat.sendRot(viewer, this.entityId, sendYaw, sendPitch, ground);
+			}
+		}
+		sendRotateHead(viewer, sendYaw);
 		this.lastPos = pos;
+		this.lastYaw = sendYaw;
+		this.lastPitch = sendPitch;
+		this.lastHeadYaw = sendYaw;
+		this.lastOnGround = ground;
+	}
+
+	private void sendRotateHead(ServerPlayer viewer, float headYaw) {
+		byte packed = Mth.packDegrees(headYaw);
+		if (packed != Mth.packDegrees(this.lastHeadYaw)) {
+			viewer.connection.send(new ClientboundRotateHeadPacket(this.dummy, packed));
+		}
 	}
 
 	private void updateWander(ServerLevel level, AntiEspConfig config, Random random) {
@@ -215,9 +252,13 @@ public final class FakeMob {
 				return;
 			}
 			this.y = groundY;
+			this.onGround = true;
 		} else if (this.flying) {
 			this.y = this.flyBaseY + this.bobAmp
 					* Math.sin((this.tickCounter / 20.0) * this.bobFreq + this.bobPhase);
+			this.onGround = false;
+		} else {
+			this.onGround = false;
 		}
 		this.x = nx;
 		this.z = nz;

@@ -1,14 +1,30 @@
 package org.codersoft.antiesp.paper;
 
+import com.google.common.collect.LinkedHashMultimap;
+import com.mojang.authlib.GameProfile;
+import com.mojang.authlib.properties.Property;
+import com.mojang.authlib.properties.PropertyMap;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
+import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.MobCategory;
+import net.minecraft.world.entity.ai.attributes.Attribute;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
+import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.ai.attributes.DefaultAttributes;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
@@ -16,12 +32,14 @@ import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.lang.reflect.Constructor;
+import java.util.ArrayList;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Random;
+import java.util.UUID;
 import java.util.logging.Level;
 
 /** Cross-version protocol and registry helpers shared by the decoy types. */
@@ -372,6 +390,132 @@ final class DecoyUtil {
 			return new StorageSpec(state, type);
 		}
 		return null;
+	}
+
+	static GameProfile createProfile(UUID uuid, String name, AntiEspConfig config, Random random) {
+		PropertyMap properties = new PropertyMap(LinkedHashMultimap.create());
+		List<String> skins = config.skinTextures;
+		if (skins != null && !skins.isEmpty()) {
+			int attempts = Math.min(skins.size(), 8);
+			for (int attempt = 0; attempt < attempts; attempt++) {
+				String raw = skins.get(random.nextInt(skins.size()));
+				if (raw == null) {
+					continue;
+				}
+				int separator = raw.indexOf('|');
+				String value = (separator >= 0 ? raw.substring(0, separator) : raw).trim();
+				String signature = separator >= 0 ? raw.substring(separator + 1).trim() : "";
+				if (value.isEmpty()) {
+					continue;
+				}
+				Property property = signature.isEmpty()
+						? new Property("textures", value)
+						: new Property("textures", value, signature);
+				properties.put("textures", property);
+				break;
+			}
+		}
+		return new GameProfile(uuid, name, properties);
+	}
+
+	@SuppressWarnings("unchecked")
+	static List<AttributeInstance> mobAttributes(EntityType<?> type, float health) {
+		try {
+			AttributeSupplier supplier = DefaultAttributes.getSupplier(
+					(EntityType<? extends LivingEntity>) type);
+			return buildAttributes(supplier, health);
+		} catch (Throwable t) {
+			return List.of();
+		}
+	}
+
+	static List<AttributeInstance> playerAttributes(float health) {
+		try {
+			return buildAttributes(Player.createAttributes().build(), health);
+		} catch (Throwable t) {
+			return List.of();
+		}
+	}
+
+	private static List<AttributeInstance> buildAttributes(AttributeSupplier supplier, float health) {
+		List<AttributeInstance> attributes = new ArrayList<>();
+		for (Attribute attribute : BuiltInRegistries.ATTRIBUTE) {
+			if (attribute == null || !attribute.isClientSyncable()) {
+				continue;
+			}
+			Holder<Attribute> holder = BuiltInRegistries.ATTRIBUTE.wrapAsHolder(attribute);
+			if (!supplier.hasAttribute(holder)) {
+				continue;
+			}
+			AttributeInstance instance = new AttributeInstance(holder, instanceRef -> {
+			});
+			double base = holder.equals(Attributes.MAX_HEALTH)
+					? health
+					: supplier.getBaseValue(holder);
+			instance.setBaseValue(base);
+			attributes.add(instance);
+		}
+		return attributes;
+	}
+
+	static void sendAttributes(ServerPlayer viewer, int entityId, List<AttributeInstance> attributes) {
+		if (attributes != null && !attributes.isEmpty()) {
+			viewer.connection.send(new ClientboundUpdateAttributesPacket(entityId, attributes));
+		}
+	}
+
+	static Double findPlayerSpawnGroundY(ServerLevel level, double x, double z, double viewerY,
+			double minHeight, double maxHeight) {
+		int bx = Mth.floor(x);
+		int bz = Mth.floor(z);
+		int levelMin = level.getMinY();
+		int levelMax = level.getMaxY();
+		int lowRel = Mth.floor(viewerY + Math.min(minHeight, maxHeight));
+		int highRel = Mth.floor(viewerY + Math.max(minHeight, maxHeight));
+		int nearTop = Math.min(levelMax, Mth.floor(viewerY + 3.0));
+		int nearBottom = Math.max(levelMin, lowRel);
+		for (int by = nearTop; by >= nearBottom; by--) {
+			if (isGround(level, new BlockPos(bx, by, bz))) {
+				return (double) (by + 1);
+			}
+		}
+		int farTop = Math.min(levelMax, highRel);
+		int farBottom = Math.max(levelMin, Mth.floor(viewerY + 4.0));
+		for (int by = farTop; by >= farBottom; by--) {
+			if (isGround(level, new BlockPos(bx, by, bz))) {
+				return (double) (by + 1);
+			}
+		}
+		return null;
+	}
+
+	static Double findStepGroundY(ServerLevel level, double x, double z, double currentY, double maxStep) {
+		int bx = Mth.floor(x);
+		int bz = Mth.floor(z);
+		int top = Mth.floor(currentY + maxStep);
+		int bottom = Mth.floor(currentY - maxStep);
+		for (int by = top; by >= bottom; by--) {
+			if (isGround(level, new BlockPos(bx, by, bz))) {
+				return (double) (by + 1);
+			}
+		}
+		return null;
+	}
+
+	static boolean isGround(ServerLevel level, BlockPos pos) {
+		if (!level.isLoaded(pos)) {
+			return false;
+		}
+		BlockPos up1 = pos.above();
+		BlockPos up2 = up1.above();
+		if (!level.isLoaded(up1) || !level.isLoaded(up2)) {
+			return false;
+		}
+		BlockState state = level.getBlockState(pos);
+		if (!state.isSolidRender()) {
+			return false;
+		}
+		return level.getBlockState(up1).isAir() && level.getBlockState(up2).isAir();
 	}
 
 	static double randomRange(Random random, double a, double b) {

@@ -30,15 +30,22 @@ entities, often regardless of tab-list visibility, metadata or whether the playe
 exists on the server. AntiESP emits the normal server spawn sequence directly to
 one viewer:
 
-1. `ClientboundPlayerInfoUpdatePacket` with `ADD_PLAYER` and a random profile.
+1. `ClientboundPlayerInfoUpdatePacket` with `ADD_PLAYER`, `INITIALIZE_CHAT` and
+   a random profile carrying a real signed Mojang skin texture.
 2. `ClientboundAddEntityPacket` with `EntityType.PLAYER` (a real `RemotePlayer`).
 3. `ClientboundSetEntityDataPacket` with invisibility, optional sneaking, health
    and skin-part metadata.
-4. Periodic position sync, head rotation, crouch toggles and arm swings.
+4. `ClientboundUpdateAttributesPacket` with the vanilla player attribute set so
+   attribute-based filters do not see a bare entity.
+5. Ground-snapped waypoint wandering with realistic `PosRot`/`Rot` movement
+   packets, `onGround` flags, separate body/head yaw, pauses, idle look-around,
+   crouch toggles and arm swings.
 
 Player decoys are placed in weighted near/mid/far radius bands, can be below or
 above the viewer, and frequently spawn in side-by-side clusters. Names, skins,
 latency, health, game mode and lifetimes are randomized within config bounds.
+Set `playerWander=false` to use the legacy viewer-orbit movement instead of
+ground-anchored wandering.
 
 ### Mob ESP / tracers
 
@@ -188,6 +195,15 @@ values are clamped and the sanitized file is written back.
 | `nameSuffixes` | built-in list | Name suffixes. |
 | `spawnBatchPerTick` | `8` | Player decoys spawned per tick until target reached. |
 | `decoyLifetimeSeconds` | `0` | Average churn lifetime (`0` = never expire). |
+| `playerWander` | `true` | Wander around spawn anchors; `false` uses old viewer-orbit movement. |
+| `playerGroundSnap` | `true` | Snap wandering players to solid terrain instead of floating in air/walls. |
+| `playerWanderSpeed` | `0.15` | Player wander speed in blocks per tick (0.01-1.0). |
+| `playerWanderRadius` | `6.0` | Patrol radius around each player's spawn anchor. |
+| `playerPauseChance` | `0.35` | Chance to pause at a waypoint. |
+| `playerPauseMinTicks` | `20` | Minimum waypoint pause in ticks. |
+| `playerPauseMaxTicks` | `80` | Maximum waypoint pause in ticks. |
+| `playerDespawnMargin` | `16.0` | Extra distance before wandering players despawn/respawn. |
+| `skinTextures` | 10 signed textures | `value|signature` texture entries applied to fake player profiles; set `[]` for none. |
 
 ### Fake mobs
 
@@ -415,8 +431,9 @@ The repository was runtime-verified with:
   block updates and multi-block updates, real block-entity data is filtered or
   suppressed, and marked decoy packets still arrive with their original states
   and loot NBT;
-- current 136-key config sanitization/reload tests and 49-command matrix reruns
-  on Fabric 1.21.11 and Paper/Leaf 1.21.11 after the masking changes.
+- current 145-key config sanitization/reload tests and 49-command matrix reruns
+  on Fabric 1.21.11 and Paper/Leaf 1.21.11 after the player-realism and masking
+  changes.
 
 Note: `playtestmc` captures summarized packet payloads for `26.2`+, so spawn
 entity types and storage NBT are decoded and asserted on `1.21.11`/`26.1` and

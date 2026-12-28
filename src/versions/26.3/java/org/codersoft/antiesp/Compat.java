@@ -10,8 +10,12 @@ import net.minecraft.commands.Commands;
 import net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkPacketData;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
+import net.minecraft.network.protocol.game.ClientboundMoveEntityPacket;
+import net.minecraft.network.protocol.game.VecDelta;
+import net.minecraft.network.protocol.game.VecDeltaCodec;
 import net.minecraft.network.protocol.game.ClientboundSwingAnimationPacket;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
@@ -52,13 +56,34 @@ final class Compat {
 		return DoubleArgumentType.getDouble(ctx, name);
 	}
 
-	static void sendPositionSync(ServerPlayer viewer, int entityId, Vec3 pos, Vec3 delta, float yaw, float pitch) {
+	static void sendPositionSync(ServerPlayer viewer, int entityId, Vec3 pos, Vec3 delta, float yaw, float pitch,
+			float headYaw, boolean onGround) {
 		viewer.connection.send(new ClientboundEntityPositionSyncPacket(
 				entityId,
 				PositionPath.of(pos),
 				yaw,
 				pitch,
-				false
+				onGround
+		));
+	}
+
+	static boolean sendPosRot(ServerPlayer viewer, int entityId, Vec3 from, Vec3 to,
+			float yaw, float pitch, boolean onGround) {
+		VecDeltaCodec codec = new VecDeltaCodec();
+		codec.setBase(from);
+		VecDelta delta = codec.tryEncode(to);
+		if (delta == null) {
+			return false;
+		}
+		viewer.connection.send(new ClientboundMoveEntityPacket.PosRot(
+				entityId, delta, Mth.packDegrees(yaw), Mth.packDegrees(pitch), onGround
+		));
+		return true;
+	}
+
+	static void sendRot(ServerPlayer viewer, int entityId, float yaw, float pitch, boolean onGround) {
+		viewer.connection.send(new ClientboundMoveEntityPacket.Rot(
+				entityId, Mth.packDegrees(yaw), Mth.packDegrees(pitch), onGround
 		));
 	}
 
