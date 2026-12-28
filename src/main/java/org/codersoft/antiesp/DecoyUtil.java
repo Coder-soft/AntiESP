@@ -6,6 +6,8 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.item.Item;
@@ -194,11 +196,20 @@ final class DecoyUtil {
 		return ItemStack.EMPTY;
 	}
 
-	static EntityType<?> randomMobType(AntiEspConfig config, Random random) {
+	static EntityType<?> randomMobType(AntiEspConfig config, Random random, ResourceKey<Level> dimension) {
 		List<String> types = config.mobTypes;
 		if (types == null || types.isEmpty()) {
 			return null;
 		}
+		// Prefer mobs that belong in the current dimension; fall back to the full
+		// configured list if none match so custom configs still produce decoys.
+		EntityType<?> type = pickMobType(config, random, dimension, true);
+		return type != null ? type : pickMobType(config, random, dimension, false);
+	}
+
+	private static EntityType<?> pickMobType(AntiEspConfig config, Random random,
+			ResourceKey<Level> dimension, boolean enforceDimension) {
+		List<String> types = config.mobTypes;
 		EntityType<?> playerType = Compat.playerType();
 		for (int attempt = 0; attempt < types.size(); attempt++) {
 			String raw = types.get(random.nextInt(types.size()));
@@ -211,9 +222,51 @@ final class DecoyUtil {
 			if (type.getCategory() == MobCategory.MISC) {
 				continue;
 			}
+			if (config.mobInvisible && hasVisibleEyes(type)) {
+				continue;
+			}
+			if (enforceDimension && !fitsDimension(type, dimension)) {
+				continue;
+			}
 			return type;
 		}
 		return null;
+	}
+
+	private static boolean fitsDimension(EntityType<?> type, ResourceKey<Level> dimension) {
+		Identifier id = BuiltInRegistries.ENTITY_TYPE.getKey(type);
+		if (id == null) {
+			return true;
+		}
+		boolean netherOnly = switch (id.getPath()) {
+			case "blaze", "piglin", "piglin_brute", "hoglin", "zoglin", "zombified_piglin",
+					"ghast", "magma_cube", "strider", "wither_skeleton" -> true;
+			default -> false;
+		};
+		boolean endOnly = switch (id.getPath()) {
+			case "enderman", "endermite", "shulker", "ender_dragon" -> true;
+			default -> false;
+		};
+		if (netherOnly) {
+			return Level.NETHER.equals(dimension);
+		}
+		if (endOnly) {
+			return Level.END.equals(dimension);
+		}
+		return true;
+	}
+
+	// Spider/cave spider/enderman/phantom/breeze eye layers render even when the
+	// entity is invisible, which would reveal a decoy to normal clients.
+	private static boolean hasVisibleEyes(EntityType<?> type) {
+		Identifier id = BuiltInRegistries.ENTITY_TYPE.getKey(type);
+		if (id == null) {
+			return false;
+		}
+		return switch (id.getPath()) {
+			case "spider", "cave_spider", "enderman", "phantom", "breeze" -> true;
+			default -> false;
+		};
 	}
 
 	static BlockState randomBlockState(AntiEspConfig config, Random random) {

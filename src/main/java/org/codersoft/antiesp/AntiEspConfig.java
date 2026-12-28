@@ -33,6 +33,17 @@ public final class AntiEspConfig {
 			"Frost", "Storm", "Byte", "Clutch", "Sniper", "Vibe", "Zen", "404", "77", "21", "99"
 	);
 	private static final List<String> DEFAULT_MOB_TYPES = List.of(
+			"minecraft:zombie", "minecraft:skeleton", "minecraft:creeper", "minecraft:zombie_villager",
+			"minecraft:drowned", "minecraft:witch", "minecraft:pillager", "minecraft:vindicator",
+			"minecraft:blaze", "minecraft:slime", "minecraft:silverfish", "minecraft:zombified_piglin",
+			"minecraft:piglin", "minecraft:hoglin", "minecraft:cow", "minecraft:pig",
+			"minecraft:sheep", "minecraft:chicken", "minecraft:wolf", "minecraft:cat",
+			"minecraft:horse", "minecraft:villager", "minecraft:goat", "minecraft:fox",
+			"minecraft:rabbit"
+	);
+	// Previous default list; migrated automatically on load because spider/enderman
+	// render eye layers even while invisible and reveal the decoy to normal clients.
+	private static final List<String> LEGACY_DEFAULT_MOB_TYPES = List.of(
 			"minecraft:zombie", "minecraft:skeleton", "minecraft:creeper", "minecraft:spider",
 			"minecraft:enderman", "minecraft:zombie_villager", "minecraft:drowned", "minecraft:witch",
 			"minecraft:pillager", "minecraft:vindicator", "minecraft:blaze", "minecraft:slime",
@@ -171,6 +182,14 @@ public final class AntiEspConfig {
 	public int mobSpawnBatchPerTick = 4;
 	public int mobLifetimeSeconds = 0;
 	public int mobResendTicks = 0;
+	public boolean mobWander = true;
+	public boolean mobGroundSnap = true;
+	public double mobWanderSpeed = 0.12;
+	public double mobWanderRadius = 6.0;
+	public double mobPauseChance = 0.35;
+	public int mobPauseMinTicks = 20;
+	public int mobPauseMaxTicks = 80;
+	public double mobDespawnMargin = 16.0;
 
 	// Fake items
 	public boolean fakeItemsEnabled = true;
@@ -320,6 +339,9 @@ public final class AntiEspConfig {
 		// Fake mobs
 		fakeMobsPerPlayer = clampInt(fakeMobsPerPlayer, 0, 256);
 		mobTypes = normalizeList(mobTypes, DEFAULT_MOB_TYPES, false, false);
+		if (matchesLegacyDefaults(mobTypes)) {
+			mobTypes = new ArrayList<>(DEFAULT_MOB_TYPES);
+		}
 		mobHealth = (float) clampDouble(mobHealth, 1.0, 1024.0);
 		mobMinRadius = clampDouble(mobMinRadius, 0.5, 64.0);
 		mobRadius = clampDouble(mobRadius, mobMinRadius, 64.0);
@@ -337,6 +359,12 @@ public final class AntiEspConfig {
 		mobSpawnBatchPerTick = clampInt(mobSpawnBatchPerTick, 1, 128);
 		mobLifetimeSeconds = clampInt(mobLifetimeSeconds, 0, 86400);
 		mobResendTicks = clampInt(mobResendTicks, 0, 20000);
+		mobWanderSpeed = clampDouble(mobWanderSpeed, 0.01, 1.0);
+		mobWanderRadius = clampDouble(mobWanderRadius, 0.5, 64.0);
+		mobPauseChance = clampDouble(mobPauseChance, 0.0, 1.0);
+		mobPauseMinTicks = clampInt(mobPauseMinTicks, 0, 12000);
+		mobPauseMaxTicks = clampInt(mobPauseMaxTicks, mobPauseMinTicks, 12000);
+		mobDespawnMargin = clampDouble(mobDespawnMargin, 0.0, 256.0);
 
 		// Fake items
 		fakeItemsPerPlayer = clampInt(fakeItemsPerPlayer, 0, 256);
@@ -437,6 +465,18 @@ public final class AntiEspConfig {
 			return min;
 		}
 		return Math.max(min, Math.min(max, value));
+	}
+
+	private static boolean matchesLegacyDefaults(List<String> list) {
+		if (list == null || list.size() != LEGACY_DEFAULT_MOB_TYPES.size()) {
+			return false;
+		}
+		for (int i = 0; i < list.size(); i++) {
+			if (!LEGACY_DEFAULT_MOB_TYPES.get(i).equalsIgnoreCase(list.get(i))) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private static List<String> normalizeList(List<String> list, List<String> defaults, boolean fallbackWhenEmpty, boolean keepEmpty) {

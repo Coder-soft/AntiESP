@@ -42,11 +42,17 @@ latency, health, game mode and lifetimes are randomized within config bounds.
 
 ### Mob ESP / tracers
 
-Fake living mobs from `mobTypes` orbit the viewer with independent radius, height,
-speed, bobbing and head-aim behavior. They are sent only to the viewer as
-invisible living entities with health metadata. ESP mods that filter by entity
-type, list nearby living entities, or ignore invisibility (as Meteor's
-EntityESP/Tracers can) see them as extra mobs.
+Fake living mobs from `mobTypes` spawn at plausible ground positions around the
+viewer and wander around independent spawn anchors with randomized speed,
+waypoints, pauses and idle head turns instead of orbiting or staring at the
+viewer. They are sent only to the viewer as invisible living entities with
+health metadata; when `mobInvisible` is true, mobs whose eye layers render even
+while invisible (spiders, cave spiders, endermen, phantoms, breezes) are skipped
+automatically, and decoys only pick mobs that fit the current dimension (Nether-only
+mobs such as piglins, hoglins and blazes are excluded in the Overworld). ESP mods that
+filter by entity type, list nearby living entities,
+or ignore invisibility (as Meteor's EntityESP/Tracers can) see them as extra
+mobs. Set `mobWander=false` to use the old viewer-orbit movement.
 
 ### Item ESP
 
@@ -189,16 +195,16 @@ values are clamped and the sanitized file is written back.
 | --- | --- | --- |
 | `fakeMobsEnabled` | `true` | Enable fake living mobs. |
 | `fakeMobsPerPlayer` | `16` | Target fake mobs per viewer (0-256). |
-| `mobTypes` | 23 mob IDs | Allowed entity IDs. |
+| `mobTypes` | 25 mob IDs | Allowed entity IDs (no spider/enderman by default). |
 | `mobInvisible` | `true` | Set invisibility on fake mobs. |
 | `mobHealth` | `20.0` | Health metadata. |
-| `mobMinRadius` | `2.0` | Minimum orbit radius. |
-| `mobRadius` | `20.0` | Maximum orbit radius. |
-| `mobMinHeight` | `-5.0` | Minimum vertical offset. |
-| `mobMaxHeight` | `10.0` | Maximum vertical offset. |
-| `mobOrbitSpeed` | `0.25` | Base angular speed. |
+| `mobMinRadius` | `2.0` | Minimum spawn radius. |
+| `mobRadius` | `20.0` | Maximum spawn radius / despawn radius. |
+| `mobMinHeight` | `-5.0` | Minimum vertical offset / ground-search range. |
+| `mobMaxHeight` | `10.0` | Maximum vertical offset / ground-search range. |
+| `mobOrbitSpeed` | `0.25` | Base angular speed (only when `mobWander=false`). |
 | `mobOrbitSpeedVariance` | `0.55` | Speed variation. |
-| `mobOrbitRadiusAmplitude` | `1.5` | Radial oscillation amplitude. |
+| `mobOrbitRadiusAmplitude` | `1.5` | Radial oscillation amplitude (only when `mobWander=false`). |
 | `mobBobAmplitude` | `0.3` | Vertical bobbing amplitude. |
 | `mobBobFrequency` | `0.5` | Vertical bobbing frequency. |
 | `mobPitchJitter` | `10.0` | Head pitch jitter. |
@@ -208,6 +214,14 @@ values are clamped and the sanitized file is written back.
 | `mobSpawnBatchPerTick` | `4` | Spawns per tick until target reached. |
 | `mobLifetimeSeconds` | `0` | Average churn lifetime (`0` = never expire). |
 | `mobResendTicks` | `0` | Full despawn/respawn refresh interval (`0` = off). |
+| `mobWander` | `true` | Wander around spawn anchors; `false` uses old viewer-orbit movement. |
+| `mobGroundSnap` | `true` | Snap ground mobs to solid terrain instead of floating in air/walls. |
+| `mobWanderSpeed` | `0.12` | Wander speed in blocks per tick (0.01-1.0). |
+| `mobWanderRadius` | `6.0` | Patrol radius around each mob's spawn anchor. |
+| `mobPauseChance` | `0.35` | Chance to pause at a waypoint. |
+| `mobPauseMinTicks` | `20` | Minimum waypoint pause in ticks. |
+| `mobPauseMaxTicks` | `80` | Maximum waypoint pause in ticks. |
+| `mobDespawnMargin` | `16.0` | Extra distance before wandering mobs despawn/respawn. |
 
 ### Fake items
 
@@ -401,7 +415,7 @@ The repository was runtime-verified with:
   block updates and multi-block updates, real block-entity data is filtered or
   suppressed, and marked decoy packets still arrive with their original states
   and loot NBT;
-- current 128-key config sanitization/reload tests and 49-command matrix reruns
+- current 136-key config sanitization/reload tests and 49-command matrix reruns
   on Fabric 1.21.11 and Paper/Leaf 1.21.11 after the masking changes.
 
 Note: `playtestmc` captures summarized packet payloads for `26.2`+, so spawn

@@ -120,10 +120,12 @@ public final class DecoyManager {
 			}
 		}
 
+		double mobVerticalLimit = Math.max(16.0, maxAbs(config.mobMinHeight, config.mobMaxHeight));
 		Iterator<FakeMob> mit = state.mobs.iterator();
 		while (mit.hasNext()) {
 			FakeMob mob = mit.next();
-			if (mob.isExpired()) {
+			if (mob.isExpired() || outOfRange(mob.position(player), player, config.mobRadius,
+					config.mobDespawnMargin, mobVerticalLimit)) {
 				mob.remove(player);
 				mit.remove();
 			} else {
@@ -210,7 +212,7 @@ public final class DecoyManager {
 		}
 		int toSpawn = Math.min(config.mobSpawnBatchPerTick, Math.max(0, target - state.mobs.size()));
 		for (int i = 0; i < toSpawn; i++) {
-			EntityType<?> type = DecoyUtil.randomMobType(config, RANDOM);
+			EntityType<?> type = DecoyUtil.randomMobType(config, RANDOM, level.dimension());
 			if (type == null) {
 				break;
 			}
