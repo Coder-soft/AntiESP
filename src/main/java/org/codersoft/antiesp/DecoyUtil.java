@@ -332,7 +332,7 @@ final class DecoyUtil {
 	}
 
 	static GameProfile createProfile(UUID uuid, String name, AntiEspConfig config, Random random) {
-		PropertyMap properties = new PropertyMap(LinkedHashMultimap.create());
+		LinkedHashMultimap<String, Property> properties = LinkedHashMultimap.create();
 		List<String> skins = config.skinTextures;
 		if (skins != null && !skins.isEmpty()) {
 			int attempts = Math.min(skins.size(), 8);
@@ -354,7 +354,7 @@ final class DecoyUtil {
 				break;
 			}
 		}
-		return new GameProfile(uuid, name, properties);
+		return new GameProfile(uuid, name, new PropertyMap(properties));
 	}
 
 	@SuppressWarnings("unchecked")
