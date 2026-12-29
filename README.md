@@ -454,9 +454,18 @@ The repository was runtime-verified with:
   block updates and multi-block updates, real block-entity data is filtered or
   suppressed, and marked decoy packets still arrive with their original states
   and loot NBT;
-- current 145-key config sanitization/reload tests and 49-command matrix reruns
-  on Fabric 1.21.11 and Paper/Leaf 1.21.11 after the player-realism and masking
-  changes.
+- visibility-aware live client verification on all eight Fabric versions and
+  Paper/Leaf 1.21.11: real ores/storage and storage block entities stay visible
+  in line of sight, are masked/hidden when a wall occludes them, reveal again
+  when the wall is removed, and re-hide when occluded again; real entities are
+  hidden when occluded and restored when visible, while server-side blocks are
+  never modified;
+- Meteor Client ESP/Tracers/Nametags/StorageESP/Xray/BlockESP verification on all
+  eight Fabric versions and Paper/Leaf 1.21.11 with line-of-sight masking,
+  including wall occlusion/reveal/re-occlusion and decoy visibility;
+- current 152-key config sanitization/reload tests (including the seven
+  visibility fields) and 49-command matrix reruns on Fabric 1.21.11 and
+  Paper/Leaf 1.21.11 after the player-realism and masking changes.
 
 Note: `playtestmc` captures summarized packet payloads for `26.2`+, so spawn
 entity types and storage NBT are decoded and asserted on `1.21.11`/`26.1` and

@@ -92,8 +92,9 @@ checks and server-log checks. Full payload checks (spawn types and storage
   gamerule names; the spawn radius gamerule is `respawn_radius`). The player
   then spawns at `(-8.5, 66.0, 28.5)` on solid ground with enclosed blocks for
   buried item decoys.
-- Default config is generated and verified (`145` keys, including the 7 masking
-  and 9 player-realism fields), then reloaded with the same reduced `8/4/2/3/2` config before the
+- Default config is generated and verified (`152` keys, including the 7 masking,
+  7 visibility and 9 player-realism fields), then reloaded with the same reduced
+  `8/4/2/3/2` config before the
   client joins. The isolated rerun used port `25570` with `difficulty=peaceful`
   and hostile mob spawning disabled so accumulated test-world zombies cannot
   kill the client mid-suite.
@@ -106,7 +107,7 @@ checks and server-log checks. Full payload checks (spawn types and storage
 the masking changes):
 
 - Chat: **49/49 exact match**.
-- `default_config_match=true`, `default_config_keys=145`,
+- `default_config_match=true`, `default_config_keys=152`,
   `reload_before_client=true`, `config_match=true`.
 - Packets: total `87140`, `spawn_entity=650`, `player_info=242`,
   `block_change=349`, `tile_entity_data=78`, `entity_destroy=553`.
@@ -173,7 +174,7 @@ client join). Both targets passed every step:
    `fakeMobsPerPlayer=5`, `fakeItemsPerPlayer=0`, `fakeBlocksEnabled=false`,
    `mobResendTicks=40`, `decoyLifetimeSeconds=7`), unspecified keys remain at
    defaults (`decoysPerPlayer=48`, `fakeBlocksPerPlayer=24`,
-   `fakeStoragePerPlayer=12`, `fakeMobsEnabled=true`), config has `145` keys.
+   `fakeStoragePerPlayer=12`, `fakeMobsEnabled=true`), config has `152` keys.
 6. **No fatal lines** (`NoSuchFieldError`, `NoClassDefFoundError`, `FATAL`, etc.).
 
 Result: `fabric-1.21.11` PASS, `paper-leaf-1.21.11` PASS.
@@ -231,9 +232,9 @@ Verifies the generated default config values and that the default
 
 All eight versions passed (`ok=true`, `chat_match=true`,
 `default_config_match=true`, zero server-log errors). Those baseline runs were
-captured with the earlier `121`-key config; the 7 masking fields and 9
-player-realism fields were added later and are checked as `145` keys in the
-post-masking matrix reruns below:
+captured with the earlier `121`-key config; the 7 masking, 7 visibility and 9
+player-realism fields were added later and are checked as `152` keys in the
+post-masking config, mcmcp and matrix reruns below:
 
 | Minecraft | Client | `spawn_entity` | `player_info` | `block_change` | `tile_entity_data` | `entity_destroy` | Storage NBT | Time |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -287,6 +288,8 @@ also be supplied via the `LEAF_SERVER_DIR` environment variable.
 
 ## 7. Real ore / storage masking verification
 
+### Global mask probes (pre-visibility)
+
 After adding packet masking, the protocol-level masking path was verified with a
 purpose-built protocol bot (`mask-bot.mjs`) on isolated servers (Fabric 1.21.11
 on port `25630`, Leaf 1.21.11 on port `25570`) while a real client was not
@@ -334,14 +337,87 @@ capture initial chunks and live updates, then issued live `setblock` and
 
 ### Matrix and config reruns after masking
 
-- Fabric `1.21.11`: `ok=true`, 49/49 exact chat, `145` config keys, all packet
+- Fabric `1.21.11`: `ok=true`, 49/49 exact chat, `152` config keys, all packet
   minimums met, zero server-log errors.
 - Paper/Leaf `1.21.11` (isolated `leaf-test`): `ok=true`, 49/49 exact chat,
-  `145` config keys, zero server-log errors.
-- Config sanitization/reload suite on both targets: PASS with `145` keys.
+  `152` config keys, zero server-log errors.
+- Config sanitization/reload suite on both targets: PASS with `152` keys.
 - All 8 Fabric jars were rebuilt after the accessor-mixin changes and the Paper
   jar was rebuilt; additional 26.x matrix reruns are recorded in
   `matrix-results.json`.
+
+### Visibility-aware masking (line-of-sight, live clients)
+
+The default `visibilityAwareMasking=true` and `visibilityEntityCulling=true`
+behavior was verified with real clients on all eight CI-built Fabric jars and
+the rebuilt Paper/Leaf 1.21.11 jar. Both harnesses pin the player to a
+deterministic spot and re-teleport before each geometry stage; the mcmcp harness
+also records the positions in `pos_log`. The client can still drift ~0.5–1
+block between teleports (the initial `26.3` mcmcp run drifted around the wall
+corner and failed 11 occlusion checks; the rerun with pinning passed all
+checks). The first `1.21.11` Meteor run drifted far enough around the 3-wide
+wall's south edge that the chest was legitimately visible around the corner
+while the ore stayed occluded; both harnesses now use a 9-block-wide wall
+(`pz-4..pz+4`), and the `1.21.11` Meteor rerun passed all checks.
+
+**Live mcmcp client suite:** each run checks that a real diamond ore, chest block
+state and chest block entity in open line of sight stay visible (real block and
+block-entity data delivered) while the server keeps the real blocks; a 4-block
+stone wall between the player and the targets masks the ore/storage and removes
+the block entity; breaking the wall reveals all three; rebuilding the wall
+re-hides them while AntiESP remains enabled; a real armor stand in line of sight
+stays visible, an occluded one is hidden, wall break reveals it and re-occlusion
+hides it; decoy players/mobs/items/ore/storage remain visible; tab-list default
+stays unlisted with working `listed` toggle; `invisible` restores; and the
+server/client logs stay clean.
+
+| Target | Server | Boolean checks | Config keys |
+| --- | --- | --- | --- |
+| `1.21.11` | Fabric (CI jar) | 47/47 | 152 |
+| `26.1` | Fabric (CI jar) | 47/47 | 152 |
+| `26.1.1` | Fabric (CI jar) | 47/47 | 152 |
+| `26.1.2` | Fabric (CI jar) | 47/47 | 152 |
+| `26.2` | Fabric (CI jar) | 47/47 | 152 |
+| `26.3` | Fabric (CI jar) | 47/47 | 152 |
+| `26.4` | Fabric (CI jar) | 47/47 | 152 |
+| `26.4.1` | Fabric (CI jar) | 47/47 | 152 |
+| `1.21.11` | Paper/Leaf (external shared server) | 48/48 | 152 |
+
+The external Leaf run includes `external_skybox_decoys_ready` in addition to
+the 47 Fabric checks. Every target also has `default_config_keys=152`.
+
+**Live Meteor Client suite:** each run drives Meteor's own ESP, Tracers,
+Nametags, StorageESP, Xray and BlockESP modules through chat commands and
+checks decoy visibility, real block/block-entity visibility in line of sight,
+wall occlusion, wall-break reveal and re-occlusion, toggling AntiESP off/on
+with chunk reload, and clean server/client logs. All targets have
+`default_config_keys_ok=true` (152 keys).
+
+| Target | Server | Boolean checks |
+| --- | --- | --- |
+| `1.21.11` | Fabric (CI jar) | 51/51 |
+| `26.1` | Fabric (CI jar) | 51/51 |
+| `26.1.1` | Fabric (CI jar) | 51/51 |
+| `26.1.2` | Fabric (CI jar) | 51/51 |
+| `26.2` | Fabric (CI jar) | 51/51 |
+| `26.3` | Fabric (CI jar) | 51/51 |
+| `26.4` | Fabric (CI jar) | 51/51 |
+| `26.4.1` | Fabric (CI jar) | 51/51 |
+| `1.21.11` | Paper/Leaf (external shared server) | 52/52 |
+
+The external Leaf Meteor run includes `external_skybox_decoys_ready` in
+addition to the 51 Fabric checks.
+
+**Post-visibility config and Leaf 49-command reruns:**
+
+- Config sanitization/reload suite: PASS on Fabric `1.21.11` and Paper/Leaf
+  `1.21.11` with `152` keys and the seven visibility defaults/clamps.
+- Paper/Leaf 49-command suite: `ok=true`, 49/49 exact chat,
+  `default_config_match=true`, `default_config_keys=152`,
+  `reload_before_client=true`, `config_match=true`, `be_items=true`,
+  `be_id=true`, zero server-log errors. Packet totals: total `33298`,
+  `spawn_entity=561`, `player_info=243`, `block_change=349`,
+  `tile_entity_data=82`, `entity_destroy=521`.
 
 ### Mob decoy realism
 
@@ -358,8 +434,8 @@ mob changes:
   excluded from Overworld decoy selection and only used in the Nether, with a
   fallback to the configured list if no dimension-compatible mobs are available.
 - Config sanitization/reload suite passed on Fabric `1.21.11` and Paper/Leaf
-  `1.21.11` with `145` keys and the new player-realism, wander and
-  ground-snap clamps.
+  `1.21.11` with `152` keys and the new player-realism, wander, ground-snap and
+  visibility clamps.
 - All eight Fabric version jars and the Paper `1.21.11` jar built successfully.
 
 ### Player decoy realism
@@ -377,10 +453,10 @@ profile instead of a bare invisible orbit:
   syncs, with correct `onGround`, separate body/head yaw, pauses and idle
   look-around. `playerWander=false` keeps the legacy viewer-orbit movement.
 - Out-of-range player decoys despawn and respawn using `playerDespawnMargin`.
-- Config sanitization/reload coverage now checks `145` keys and the new
+- Config sanitization/reload coverage now checks `152` keys and the new
   `playerWanderSpeed`, `playerWanderRadius`, `playerPauseChance`,
-  `playerPauseMinTicks`, `playerPauseMaxTicks`, `playerDespawnMargin` and
-  `skinTextures` defaults/clamps.
+  `playerPauseMinTicks`, `playerPauseMaxTicks`, `playerDespawnMargin`,
+  `skinTextures` and the seven visibility defaults/clamps.
 
 ## 8. Earlier baseline verification
 
@@ -405,7 +481,7 @@ became glowing/red only while PlayerESP was enabled.
 
 Verified on the rebuilt Paper jar with the then-current default config (`121`
 keys before the 7 masking fields and 9 player-realism fields were added;
-current default is `145`),
+current default is `152`),
 `stationaryChance=0.35`, `stationaryDriftRadius=0.75`. A real 1.21.11 Fabric
 client joined the live Leaf server for 22 s and its captured packets were
 analyzed per player-decoy entity:
@@ -457,5 +533,13 @@ path and were covered by the full runtime matrix above.
   `/tmp/opencode/probe-paper.py` (Paper/Leaf isolated)
 - Isolated Paper/Leaf matrix rerun: `/home/codersoft/antiesp-verify/leaf-isolated-result.json`
   and `/home/codersoft/antiesp-verify/report-leaf-isolated.json`
+- Visibility-aware live-client harnesses: `/home/codersoft/antiesp-verify/mcmcp-harness.py`
+  and `/home/codersoft/antiesp-verify/meteor-harness.py`; results under
+  `/home/codersoft/antiesp-verify/mcmcp-results/vis2-mcmcp-*` and
+  `/home/codersoft/antiesp-verify/mcmcp-results/vis2-meteor-*`
+- Visibility-aware Meteor matrix summary:
+  `/home/codersoft/antiesp-verify/meteor-vis2-summary.json`
+- CI-built Fabric jars used for the visibility runs:
+  `/home/codersoft/antiesp-verify/ci-artifacts/Artifacts-<mc>/`
 - Built Fabric jars: `build/libs/antiesp-1.0.0+<mc>.jar`
 - Built Paper jar: `paper-plugin/build/libs/antiesp-paper-1.0.0+1.21.11.jar`
